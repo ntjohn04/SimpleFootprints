@@ -38,21 +38,20 @@ namespace Settings
 		inline constexpr bool  enabled = true;
 		inline constexpr float size = 14.0f;          // decal width/height in game units (~20 cm)
 		inline constexpr float minStepInterval = 0.12f;  // seconds; ignores double-fired events of one foot
+		inline constexpr float minSpacing = 12.0f;       // game units between two prints of the same foot
 		inline constexpr bool  verboseLog = true;      // build 1: log every step for testing
 	}
 
 	inline std::atomic<bool>  enabled{ Defaults::enabled };
 	inline std::atomic<float> size{ Defaults::size };
 	inline std::atomic<float> minStepInterval{ Defaults::minStepInterval };
+	inline std::atomic<float> minSpacing{ Defaults::minSpacing };
 	inline std::atomic<bool>  verboseLog{ Defaults::verboseLog };
 	inline std::array<std::atomic<bool>, kSurfaceCount> surfaceOn{};
 
-	// Debug switches (menu only, not saved): isolate why a decal does not show.
-	inline std::atomic<bool> debugVanillaTexture{ false };  // play a vanilla impact (its own decal) instead of ours
-	inline std::atomic<int>  debugRotationMode{ 0 };        // 0 world, 1 foot bone rotation, 2 foot bone local rotation
-
 	inline constexpr float kMinSize = 4.0f;
 	inline constexpr float kMaxSize = 64.0f;
+	inline constexpr float kMaxSpacing = 60.0f;
 
 	inline bool IsOn(Surface a_surface) { return surfaceOn[static_cast<std::size_t>(a_surface)]; }
 

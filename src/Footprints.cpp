@@ -30,12 +30,9 @@ namespace Footprints
 		RE::BGSTextureSet* g_textureSet = nullptr;
 		RE::BGSTextureSet* g_vanillaSet = nullptr;  // a vanilla decal texture set, for ID calibration
 
-		RE::BGSImpactData*    g_impact = nullptr;             // our placeholder decal
-		RE::BGSImpactData*    g_vanillaImpact = nullptr;      // a vanilla decal impact, for debugging
-		RE::BGSImpactDataSet* g_impactSet = nullptr;          // enabled soft materials -> g_impact
-		RE::BGSImpactDataSet* g_vanillaImpactSet = nullptr;   // enabled soft materials -> g_vanillaImpact
-		RE::BGSImpactDataSet* g_testSet = nullptr;            // every material -> g_impact ("test print")
-		RE::BGSImpactDataSet* g_vanillaTestSet = nullptr;     // every material -> g_vanillaImpact
+		RE::BGSImpactData*    g_impact = nullptr;     // our footprint decal
+		RE::BGSImpactDataSet* g_impactSet = nullptr;  // enabled soft materials -> g_impact
+		RE::BGSImpactDataSet* g_testSet = nullptr;    // every material -> g_impact (debug buttons)
 
 		std::thread::id g_mainThread;
 
@@ -43,7 +40,20 @@ namespace Footprints
 		std::atomic<std::uint32_t>         g_placed{ 0 };
 		std::atomic<std::uint32_t>         g_skipped{ 0 };
 		std::atomic<RE::MATERIAL_ID>       g_lastMaterial{ RE::MATERIAL_ID::kNone };
+		std::atomic<std::uint32_t>         g_spaced{ 0 };
 		std::array<std::atomic<double>, 2> g_lastStepTime{};  // seconds, steady clock
+
+		// Main thread only (HandleStep and the menu both run there).
+		constexpr std::size_t                        kStrideHistory = 8;
+		std::array<std::optional<RE::NiPoint3>, 2>   g_lastStepPos{};   // every step, for the stride readout
+		std::array<std::optional<RE::NiPoint3>, 2>   g_lastPrintPos{};  // last placed print, for the spacing rule
+		std::array<std::array<float, kStrideHistory>, 2> g_strides{};
+		std::array<std::size_t, 2>                   g_strideCount{};
+
+		float HorizontalDistance(const RE::NiPoint3& a, const RE::NiPoint3& b)
+		{
+			return std::hypot(a.x - b.x, a.y - b.y);
+		}
 
 		template <class T>
 		T* CreateForm()
@@ -76,52 +86,120 @@ namespace Footprints
 			return std::nullopt;
 		}
 
-		// Diagnostic only: landscape material under the foot (safe; exteriors only).
-		RE::MATERIAL_ID LandMaterialUnder(RE::Actor* a_actor, Foot a_foot)
+		RE::NiPoint3 FootPosition(RE::Actor* a_actor, Foot a_foot)
 		{
-			const auto cell = a_actor->GetParentCell();
-			const auto tes = RE::TES::GetSingleton();
-			if (!cell || cell->IsInteriorCell() || !tes) {
-				return RE::MATERIAL_ID::kNone;
-			}
-			RE::NiPoint3 pos = a_actor->GetPosition();
 			if (const auto root = a_actor->Get3D(false)) {
 				if (const auto node = root->GetObjectByName(kFootNodeNames[a_foot])) {
-					pos = node->world.translate;
+					return node->world.translate;
 				}
 			}
-			return tes->GetLandMaterialType(pos);
+			return a_actor->GetPosition();
 		}
 
-		void HandleStep(Foot a_foot, bool a_test)
+		bool IsExterior(RE::Actor* a_actor)
 		{
-			const auto player = RE::PlayerCharacter::GetSingleton();
-			const auto impacts = RE::BGSImpactManager::GetSingleton();
-			if (!player || !player->GetParentCell() || !player->Get3D(false) || !impacts) {
-				return;
-			}
+			const auto cell = a_actor->GetParentCell();
+			return cell && !cell->IsInteriorCell();
+		}
 
-			const bool vanilla = Settings::debugVanillaTexture;
-			const auto set = a_test ? (vanilla ? g_vanillaTestSet : g_testSet) : (vanilla ? g_vanillaImpactSet : g_impactSet);
-			if (!set) {
-				return;
+		// Diagnostic only: landscape material under the foot (safe; exteriors only).
+		RE::MATERIAL_ID LandMaterialAt(RE::Actor* a_actor, const RE::NiPoint3& a_pos)
+		{
+			const auto tes = RE::TES::GetSingleton();
+			return tes && IsExterior(a_actor) ? tes->GetLandMaterialType(a_pos) : RE::MATERIAL_ID::kNone;
+		}
+
+		// The engine casts from the foot bone along a_direction and places the set's decal for the material hit.
+		bool PlayAtFoot(RE::Actor* a_actor, Foot a_foot, RE::BGSImpactDataSet* a_set, RE::NiPoint3 a_direction, float a_length)
+		{
+			const auto impacts = RE::BGSImpactManager::GetSingleton();
+			if (!impacts || !a_set) {
+				return false;
 			}
 			if (g_impact) {
 				auto& d = g_impact->dData.data;
 				d.decalMinWidth = d.decalMaxWidth = d.decalMinHeight = d.decalMaxHeight = Settings::size;
 			}
+			return impacts->PlayImpactEffect(a_actor, a_set, kFootNodeNames[a_foot], a_direction, a_length, false, false);
+		}
 
-			const int    rotation = Settings::debugRotationMode;
-			RE::NiPoint3 down{ 0.0f, 0.0f, -1.0f };
-			const bool   played = impacts->PlayImpactEffect(player, set, kFootNodeNames[a_foot], down, kPickLength,
-				  rotation == 1, rotation == 2);
-			played ? ++g_placed : ++g_skipped;
+		void RecordStride(Foot a_foot, const RE::NiPoint3& a_pos)
+		{
+			if (const auto& last = g_lastStepPos[a_foot]) {
+				const float d = HorizontalDistance(*last, a_pos);
+				if (d < 400.0f) {  // ignore teleports and load screens
+					g_strides[a_foot][g_strideCount[a_foot]++ % kStrideHistory] = d;
+				}
+			}
+			g_lastStepPos[a_foot] = a_pos;
+		}
 
-			const auto land = LandMaterialUnder(player, a_foot);
+		void HandleStep(Foot a_foot, bool a_test)
+		{
+			const auto player = RE::PlayerCharacter::GetSingleton();
+			if (!player || !player->GetParentCell() || !player->Get3D(false)) {
+				return;
+			}
+			const auto footName = a_foot == kLeft ? "L" : "R";
+			const auto pos = FootPosition(player, a_foot);
+			const auto land = LandMaterialAt(player, pos);
 			g_lastMaterial = land;
-			logger::debug("  [{}] {}: land material {} -> PlayImpactEffect {} (rotation mode {}){}", a_foot == kLeft ? "L" : "R",
-				a_test ? "test print" : (vanilla ? "vanilla impact" : "footprint"), RE::MaterialIDToString(land),
-				played ? "true" : "false", rotation, std::this_thread::get_id() == g_mainThread ? "" : "  [NOT MAIN THREAD]");
+
+			if (!a_test) {
+				RecordStride(a_foot, pos);
+				if (const auto& lastPrint = g_lastPrintPos[a_foot]) {
+					const float d = HorizontalDistance(*lastPrint, pos);
+					if (d < Settings::minSpacing) {
+						++g_spaced;
+						logger::debug("  [{}] {:.1f} units from last print (< {:.0f}), spaced out", footName, d, Settings::minSpacing.load());
+						return;
+					}
+				}
+			}
+
+			const bool played = PlayAtFoot(player, a_foot, a_test ? g_testSet : g_impactSet, { 0.0f, 0.0f, -1.0f }, kPickLength);
+			if (played) {
+				++g_placed;
+				if (!a_test) {
+					g_lastPrintPos[a_foot] = pos;
+				}
+			} else {
+				++g_skipped;
+			}
+			logger::debug("  [{}] {}: land material {} -> {}{}", footName, a_test ? "test print" : "footprint",
+				RE::MaterialIDToString(land), played ? "placed" : "not placed (hard ground)",
+				std::this_thread::get_id() == g_mainThread ? "" : "  [NOT MAIN THREAD]");
+		}
+
+		// Debug: one print under the right foot and one fMinSpacing straight ahead of it.
+		void SpacingPreview()
+		{
+			const auto player = RE::PlayerCharacter::GetSingleton();
+			const auto tes = RE::TES::GetSingleton();
+			if (!player || !tes || !player->GetParentCell() || !player->Get3D(false)) {
+				return;
+			}
+			const auto foot = FootPosition(player, kRight);
+			// Foot bone height above the ground, so an angled ray can land exactly `spacing` ahead.
+			float height = 12.0f;
+			float groundZ = 0.0f;
+			if (IsExterior(player) && tes->GetLandHeight(foot, groundZ) && foot.z - groundZ > 1.0f && foot.z - groundZ < 80.0f) {
+				height = foot.z - groundZ;
+			}
+			const float        heading = player->GetAngleZ();
+			const RE::NiPoint3 forward{ std::sin(heading), std::cos(heading), 0.0f };
+			const float        spacing = Settings::minSpacing;
+
+			const bool first = PlayAtFoot(player, kRight, g_testSet, { 0.0f, 0.0f, -1.0f }, kPickLength);
+			bool       second = first;
+			if (spacing > 0.5f) {
+				RE::NiPoint3 dir = forward * spacing + RE::NiPoint3{ 0.0f, 0.0f, -height };
+				const float  length = dir.Length();
+				dir = dir * (1.0f / length);
+				second = PlayAtFoot(player, kRight, g_testSet, dir, length * 1.5f + 16.0f);
+			}
+			logger::debug("Spacing preview: {:.0f} units, foot {:.1f} above ground -> {} / {}", spacing, height,
+				first ? "placed" : "missed", second ? "placed" : "missed");
 		}
 
 		class FootstepSink final : public RE::BSTEventSink<RE::BGSFootstepEvent>
@@ -281,12 +359,12 @@ namespace Footprints
 
 		bool CreateImpacts()
 		{
-			g_vanillaImpact = FindVanillaDecalImpact();
-			if (!g_vanillaImpact) {
+			const auto vanilla = FindVanillaDecalImpact();
+			if (!vanilla) {
 				logger::error("No vanilla decal impact found to base footprints on");
 				return false;
 			}
-			logger::info("Vanilla decal impact for debugging: {:08X} '{}'", g_vanillaImpact->GetFormID(), g_vanillaImpact->model.c_str());
+			logger::info("Footprint impact based on vanilla decal impact {:08X}", vanilla->GetFormID());
 
 			g_impact = CreateForm<RE::BGSImpactData>();
 			if (!g_impact) {
@@ -294,7 +372,7 @@ namespace Footprints
 				return false;
 			}
 			// Vanilla placement settings; no model, sound or hazard, just our decal.
-			g_impact->data = g_vanillaImpact->data;
+			g_impact->data = vanilla->data;
 			g_impact->data.orient = RE::BGSImpactData::ORIENTATION::kSurfaceNormal;
 			g_impact->data.soundLevel = RE::SOUND_LEVEL::kSilent;
 			g_impact->data.flags.reset(RE::BGSImpactData::IMPACT_DATA_DATA::Flag::kNoDecalData);
@@ -306,7 +384,7 @@ namespace Footprints
 
 			// Decal block: vanilla values, but our size, no parallax, and the whole texture (vanilla decal textures
 			// are 2x2 sheets of variants; without kNoSubtextures only one quadrant would be drawn).
-			g_impact->dData = g_vanillaImpact->dData;
+			g_impact->dData = vanilla->dData;
 			auto& d = g_impact->dData.data;
 			d.decalMinWidth = d.decalMaxWidth = d.decalMinHeight = d.decalMaxHeight = Settings::size;
 			d.flags = static_cast<RE::DECAL_DATA_DATA::Flag>(
@@ -320,15 +398,12 @@ namespace Footprints
 			logger::info("Footprint decal: depth={} shininess={} flags={:02X}", d.depth, d.shininess, static_cast<std::uint8_t>(d.flags));
 
 			g_impactSet = CreateForm<RE::BGSImpactDataSet>();
-			g_vanillaImpactSet = CreateForm<RE::BGSImpactDataSet>();
 			g_testSet = CreateForm<RE::BGSImpactDataSet>();
-			g_vanillaTestSet = CreateForm<RE::BGSImpactDataSet>();
-			if (!g_impactSet || !g_vanillaImpactSet || !g_testSet || !g_vanillaTestSet) {
+			if (!g_impactSet || !g_testSet) {
 				logger::error("Could not create the footprint impact data sets");
 				return false;
 			}
 			FillAllSet(g_testSet, g_impact);
-			FillAllSet(g_vanillaTestSet, g_vanillaImpact);
 			RefreshSurfaces();
 			return true;
 		}
@@ -382,7 +457,6 @@ namespace Footprints
 	{
 		// Runs on the main thread (startup or the settings menu), same as every impact lookup.
 		FillSoftSet(g_impactSet, g_impact);
-		FillSoftSet(g_vanillaImpactSet, g_vanillaImpact);
 		logger::info("Footprint surfaces: {} material types mapped", g_impactSet ? g_impactSet->impactMap.size() : 0);
 	}
 
@@ -391,8 +465,22 @@ namespace Footprints
 		SKSE::GetTaskInterface()->AddUITask([] { HandleStep(kRight, true); });
 	}
 
+	void PlaceSpacingPreview()
+	{
+		SKSE::GetTaskInterface()->AddUITask([] { SpacingPreview(); });
+	}
+
 	Stats GetStats()
 	{
-		return { g_steps.load(), g_placed.load(), g_skipped.load(), g_lastMaterial.load() };
+		Stats stats{ g_steps.load(), g_placed.load(), g_skipped.load(), g_spaced.load(), g_lastMaterial.load() };
+		for (std::size_t f = 0; f < 2; ++f) {
+			const auto n = std::min(g_strideCount[f], kStrideHistory);
+			if (n == 0) {
+				continue;
+			}
+			stats.lastStride[f] = g_strides[f][(g_strideCount[f] - 1) % kStrideHistory];
+			stats.minStride[f] = *std::min_element(g_strides[f].begin(), g_strides[f].begin() + n);
+		}
+		return stats;
 	}
 }

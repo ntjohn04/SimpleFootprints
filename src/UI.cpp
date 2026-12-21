@@ -44,6 +44,15 @@ namespace UI
 				Settings::Save();
 			}
 
+			float spacing = Settings::minSpacing;
+			if (ImGui::SliderFloat("Minimum spacing", &spacing, 0.0f, Settings::kMaxSpacing, "%.0f units")) {
+				Settings::minSpacing = spacing;
+			}
+			if (ImGui::IsItemDeactivatedAfterEdit()) {
+				Settings::Save();
+			}
+			ImGui::SetItemTooltip("No new print if that foot's last print is closer than this\n(shuffling, turning in place).");
+
 			ImGui::SeparatorText("Surfaces");
 			for (std::size_t i = 0; i < Settings::kSurfaceCount; ++i) {
 				if (Checkbox(Settings::kSurfaceInfo[i].label, Settings::surfaceOn[i])) {
@@ -55,37 +64,29 @@ namespace UI
 			}
 			ImGui::TextDisabled("Stone, wood, metal, ice, carpet and water never get footprints.");
 
-			ImGui::SeparatorText("Debug");
+			ImGui::SeparatorText("Debug (temporary)");
 			if (Checkbox("Verbose log", Settings::verboseLog)) {
 				Settings::ApplyLogLevel();
 			}
-			bool vanillaTex = Settings::debugVanillaTexture;
-			if (ImGui::Checkbox("Use vanilla decal texture", &vanillaTex)) {
-				Settings::debugVanillaTexture = vanillaTex;
-			}
-			ImGui::SetItemTooltip("Test only: plays a vanilla impact (with its own decal) instead of the placeholder.");
-			int rotation = Settings::debugRotationMode;
-			ImGui::TextUnformatted("Print rotation:");
-			ImGui::SameLine();
-			bool rotChanged = ImGui::RadioButton("World", &rotation, 0);
-			ImGui::SameLine();
-			rotChanged |= ImGui::RadioButton("Foot bone", &rotation, 1);
-			ImGui::SameLine();
-			rotChanged |= ImGui::RadioButton("Foot bone (local)", &rotation, 2);
-			if (rotChanged) {
-				Settings::debugRotationMode = rotation;
-			}
-			ImGui::SetItemTooltip("Test only: which rotation makes the yellow arrow point where you walk?");
 			if (ImGui::Button("Place test print now")) {
 				Footprints::PlaceTestPrint();
 			}
 			ImGui::SetItemTooltip("Stamps one print under your right foot on any surface (appears when the menu closes).");
+			ImGui::SameLine();
+			if (ImGui::Button("Preview spacing")) {
+				Footprints::PlaceSpacingPreview();
+			}
+			ImGui::SetItemTooltip("Stamps a print under your right foot and another 'Minimum spacing' straight ahead.");
 
 			const auto stats = Footprints::GetStats();
-			ImGui::TextDisabled("Steps: %u   Footprints: %u   Skipped: %u", stats.steps, stats.placed, stats.skipped);
+			ImGui::TextDisabled("Same-foot step distance   last: L %.0f  R %.0f   smallest of last 8: L %.0f  R %.0f",
+				stats.lastStride[0], stats.lastStride[1], stats.minStride[0], stats.minStride[1]);
+			ImGui::SetItemTooltip("Walk, sneak, turn in place and watch these. Pick a spacing\nbelow real strides but above shuffles.");
+			ImGui::TextDisabled("Steps: %u   Footprints: %u   Hard ground: %u   Spaced out: %u", stats.steps, stats.placed,
+				stats.skipped, stats.spaced);
 			const auto material = RE::MaterialIDToString(stats.lastMaterial);
-			ImGui::TextDisabled("Ground under player: %.*s (%s)", static_cast<int>(material.size()), material.data(),
-				Footprints::Classify(stats.lastMaterial) ? "soft" : "hard");
+			ImGui::TextDisabled("Landscape under player: %.*s (%s)", static_cast<int>(material.size()), material.data(),
+				Footprints::Classify(stats.lastMaterial) ? "soft" : "hard / none");
 
 			ImGui::Separator();
 			if (ImGui::Button("Restore defaults")) {

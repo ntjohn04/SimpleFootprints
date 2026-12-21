@@ -57,6 +57,8 @@ namespace Settings
 					size = std::clamp(std::stof(value), kMinSize, kMaxSize);
 				} else if (key == "fMinStepInterval") {
 					minStepInterval = std::clamp(std::stof(value), 0.0f, 1.0f);
+				} else if (key == "fMinSpacing") {
+					minSpacing = std::clamp(std::stof(value), 0.0f, kMaxSpacing);
 				} else if (key == "bVerboseLog") {
 					verboseLog = ParseBool(value);
 				} else {
@@ -78,8 +80,8 @@ namespace Settings
 				surfaces += kSurfaceInfo[i].label;
 			}
 		}
-		logger::info("Settings: bEnabled={} fSize={} fMinStepInterval={} bVerboseLog={} surfaces=[{}]",
-			enabled.load(), size.load(), minStepInterval.load(), verboseLog.load(), surfaces);
+		logger::info("Settings: bEnabled={} fSize={} fMinSpacing={} fMinStepInterval={} bVerboseLog={} surfaces=[{}]",
+			enabled.load(), size.load(), minSpacing.load(), minStepInterval.load(), verboseLog.load(), surfaces);
 	}
 
 	void Save()
@@ -94,6 +96,9 @@ namespace Settings
 			<< "bEnabled = " << (enabled ? 1 : 0) << "\n"
 			<< "; Footprint size in game units (4-64).\n"
 			<< "fSize = " << size.load() << "\n"
+			<< "; Minimum distance (game units) between two prints of the same foot. Skips prints from\n"
+			<< "; shuffling or turning in place, so they don't use up the game's shared decal budget.\n"
+			<< "fMinSpacing = " << minSpacing.load() << "\n"
 			<< "; Minimum seconds between two prints of the same foot.\n"
 			<< "fMinStepInterval = " << minStepInterval.load() << "\n"
 			<< "; Log every footstep (foot, ground material, placement) to SimpleFootprints.log.\n"
@@ -110,6 +115,7 @@ namespace Settings
 		enabled = Defaults::enabled;
 		size = Defaults::size;
 		minStepInterval = Defaults::minStepInterval;
+		minSpacing = Defaults::minSpacing;
 		verboseLog = Defaults::verboseLog;
 		for (std::size_t i = 0; i < kSurfaceCount; ++i) {
 			surfaceOn[i] = kSurfaceInfo[i].defaultOn;
