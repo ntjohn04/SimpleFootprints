@@ -37,12 +37,13 @@ namespace Footprints
 			RE::BGSImpactDataSet* soft{ nullptr };  // enabled soft materials -> impact
 			RE::BGSImpactDataSet* all{ nullptr };   // every material -> impact (debug buttons)
 		};
-		// [kind][foot]
+		// [kind][foot]. Verified in game: each foot needs the texture generated for the opposite side (whether the
+		// projection or the generator's side convention is the cause doesn't matter, this pairing looks right).
 		std::array<std::array<Print, 2>, 2> g_prints{ {
-			{ { { "SimpleFootprints\\barefoot_l.dds", "SimpleFootprints\\barefoot_l_n.dds" },
-				{ "SimpleFootprints\\barefoot_r.dds", "SimpleFootprints\\barefoot_r_n.dds" } } },
-			{ { { "SimpleFootprints\\footwear_l.dds", "SimpleFootprints\\footwear_l_n.dds" },
-				{ "SimpleFootprints\\footwear_r.dds", "SimpleFootprints\\footwear_r_n.dds" } } },
+			{ { { "SimpleFootprints\\barefoot_r.dds", "SimpleFootprints\\barefoot_r_n.dds" },
+				{ "SimpleFootprints\\barefoot_l.dds", "SimpleFootprints\\barefoot_l_n.dds" } } },
+			{ { { "SimpleFootprints\\footwear_r.dds", "SimpleFootprints\\footwear_r_n.dds" },
+				{ "SimpleFootprints\\footwear_l.dds", "SimpleFootprints\\footwear_l_n.dds" } } },
 		} };
 		constexpr float kWidthRatio = 0.5f;  // textures are 1:2 (width:length)
 

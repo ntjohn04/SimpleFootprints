@@ -30,9 +30,10 @@ OUT = ROOT / "data" / "Textures" / "SimpleFootprints"
 W, H = 128, 256  # texture size; the decal is placed with the same 1:2 aspect
 KINDS = ("barefoot", "footwear")
 
-# Look: a soft, neutral darkening (works on snow, dirt and sand) plus a normal map so the dent catches light.
-TINT = (58, 56, 60)
-MAX_ALPHA = {"barefoot": 0.50, "footwear": 0.42}
+# Look: a pure darkening plus a normal map so the dent catches light. The tint is (near) black so blending is a
+# uniform multiply that keeps the ground's own hue; a grey tint visibly shifts blue snow toward warm.
+TINT = (4, 4, 5)
+MAX_ALPHA = {"barefoot": 0.30, "footwear": 0.27}
 NORMAL_STRENGTH = 1.4
 
 
@@ -84,26 +85,31 @@ def value_noise(seed, cells, octaves=3):
     return total / norm
 
 
-HEEL_V, TOE_V = -0.86, 0.88  # foot extent in v (heel at the top)
+HEEL_V, TOE_V = -0.80, 0.82  # foot extent in v (heel at the top)
+WIDTH_SCALE = 1.12           # applied to every half-width below
 
 
-def outline(lateral, medial, seed, wobble=0.015, center_shift=0.025):
+def outline(lateral, medial, seed, wobble=0.015, center_shift=0.025, toe_slant=0.0, heel_shift=0.0):
     """Soft mask of one continuous sole outline.
 
     lateral / medial: lists of (t, half-width) control points, t = 0 at the heel tip .. 1 at the toe tip, in
     u-units (the texture is 1.0 wide). Right foot, heel up: lateral (outer) side is image LEFT, medial RIGHT.
     Half-widths are rounded off at both ends so heel and toe are circular caps.
+    toe_slant > 0 makes the toe reach further on the medial (big-toe) side; heel_shift > 0 moves the heel
+    toward the lateral side. Both break the mirror symmetry so the print reads as a foot, not an oval.
     """
     u, v = grid()
     t = (v - HEEL_V) / (TOE_V - HEEL_V)
     tc = np.clip(t, 0, 1)
-    lat = np.interp(tc, *zip(*lateral))
-    med = np.interp(tc, *zip(*medial))
+    lat = np.interp(tc, *zip(*lateral)) * WIDTH_SCALE
+    med = np.interp(tc, *zip(*medial)) * WIDTH_SCALE
+    # forefoot angles inward, heel sits slightly outward; organic edge wobble
+    ur = u - center_shift * tc + heel_shift * (1 - tc) ** 2 + wobble * value_noise(seed, 3)
+    t_toe = t - toe_slant * ur                                    # medial side of the toe cap reaches further
     cap = np.sqrt(np.clip(1 - np.clip((0.12 - t) / 0.12, 0, None) ** 2, 0, 1))
-    cap *= np.sqrt(np.clip(1 - np.clip((t - 0.88) / 0.12, 0, None) ** 2, 0, 1))
-    cap[(t < 0) | (t > 1)] = 0
+    cap *= np.sqrt(np.clip(1 - np.clip((t_toe - 0.88) / 0.12, 0, None) ** 2, 0, 1))
+    cap[(t < 0) | (t_toe > 1)] = 0
     lat, med = lat * cap, med * cap
-    ur = u - center_shift * tc + wobble * value_noise(seed, 3)   # forefoot angles slightly inward; organic edge
     inside = (ur > -lat) & (ur < med) & (lat + med > 0.005)
     return gaussian_blur(inside.astype(np.float64), 4.5), t, ur
 
@@ -114,12 +120,15 @@ def bump(t, center, width):
 
 def footwear_depth():
     # A slightly deformed oval: gentle waist at the arch (more on the inner side), fuller ball, rounded toe.
-    mask, t, _ = outline(
-        lateral=[(0, .23), (.1, .255), (.22, .265), (.38, .25), (.52, .245), (.66, .28), (.78, .305), (.9, .29), (1, .25)],
-        medial=[(0, .23), (.1, .255), (.22, .26), (.38, .225), (.52, .205), (.66, .255), (.78, .305), (.9, .295), (1, .25)],
-        seed=3)
-    weight = 0.82 + 0.16 * bump(t, 0.16, 0.14) + 0.10 * bump(t, 0.74, 0.14) - 0.12 * bump(t, 0.48, 0.12)
-    depth = mask * weight * (1.0 + 0.08 * value_noise(7, 4))
+    mask, t, ur = outline(
+        lateral=[(0, .23), (.1, .255), (.22, .262), (.38, .25), (.52, .248), (.66, .272), (.78, .29), (.9, .27), (1, .22)],
+        medial=[(0, .22), (.1, .245), (.22, .245), (.38, .2), (.52, .18), (.66, .25), (.78, .31), (.9, .305), (1, .27)],
+        seed=3, center_shift=0.05, toe_slant=0.22, heel_shift=0.02)
+    weight = 0.84 + 0.16 * bump(t, 0.16, 0.14) + 0.12 * bump(t, 0.74, 0.14)
+    # Arch: faint, fading most toward the inner (medial, +ur) edge, like a raised arch barely touching.
+    medial_side = np.clip(0.5 + ur * 3.0, 0, 1)
+    weight -= bump(t, 0.47, 0.13) * (0.22 + 0.33 * medial_side)
+    depth = mask * np.clip(weight, 0, None) * (1.0 + 0.08 * value_noise(7, 4))
     return np.clip(gaussian_blur(depth, 2.5), 0, 1)
 
 
@@ -129,7 +138,7 @@ def barefoot_depth():
     mask, t, ur = outline(
         lateral=[(0, .22), (.1, .245), (.22, .25), (.36, .225), (.5, .215), (.62, .25), (.74, .29), (.86, .285), (.95, .26), (1, .22)],
         medial=[(0, .22), (.1, .245), (.22, .24), (.32, .15), (.45, .06), (.56, .1), (.66, .23), (.76, .3), (.86, .295), (.95, .27), (1, .22)],
-        seed=5, wobble=0.02)
+        seed=5, wobble=0.02, center_shift=0.04, toe_slant=0.12, heel_shift=0.012)
     weight = 0.75 + 0.25 * bump(t, 0.15, 0.13) + 0.2 * bump(t, 0.72, 0.09) - 0.3 * bump(t, 0.45, 0.1)
     # Toe line slants and curves: the big-toe (medial, +ur) side reaches further than the little-toe side.
     toe_line = 0.845 + 0.10 * ur - 0.25 * ur ** 2
