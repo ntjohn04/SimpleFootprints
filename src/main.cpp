@@ -1,0 +1,28 @@
+#include "Footprints.h"
+#include "Settings.h"
+#include "UI.h"
+
+SKSEPluginLoad(const SKSE::LoadInterface* a_skse)
+{
+	SKSE::Init(a_skse);
+
+	logger::info("Simple Footprints {} loading (runtime {})", SKSE::GetPluginVersion().string(), a_skse->RuntimeVersion().string());
+
+	Settings::Load();
+	Settings::ApplyLogLevel();
+
+	SKSE::GetMessagingInterface()->RegisterListener([](SKSE::MessagingInterface::Message* a_msg) {
+		switch (a_msg->type) {
+		case SKSE::MessagingInterface::kPostLoad:
+			UI::Register();
+			break;
+		case SKSE::MessagingInterface::kDataLoaded:
+			Footprints::Install();
+			break;
+		default:
+			break;
+		}
+	});
+
+	return true;
+}

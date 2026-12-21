@@ -1,0 +1,6 @@
+build/
+dist/
+.vcpkg/
+.vs/
+out/
+__pycache__/
