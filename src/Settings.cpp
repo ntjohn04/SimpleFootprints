@@ -94,7 +94,7 @@ namespace Settings
 		out << "[General]\n"
 			<< "; Master switch.\n"
 			<< "bEnabled = " << (enabled ? 1 : 0) << "\n"
-			<< "; Footprint size in game units (4-64).\n"
+			<< "; Footprint length in game units (4-64). Width is half of it.\n"
 			<< "fSize = " << size.load() << "\n"
 			<< "; Minimum distance (game units) between two prints of the same foot. Skips prints from\n"
 			<< "; shuffling or turning in place, so they don't use up the game's shared decal budget.\n"

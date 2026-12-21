@@ -37,7 +37,7 @@ namespace UI
 			Checkbox("Enabled", Settings::enabled);
 
 			float size = Settings::size;
-			if (ImGui::SliderFloat("Footprint size", &size, Settings::kMinSize, Settings::kMaxSize, "%.0f units")) {
+			if (ImGui::SliderFloat("Footprint length", &size, Settings::kMinSize, Settings::kMaxSize, "%.0f units")) {
 				Settings::size = size;
 			}
 			if (ImGui::IsItemDeactivatedAfterEdit()) {

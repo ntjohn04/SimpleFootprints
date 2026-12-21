@@ -36,9 +36,9 @@ namespace Settings
 	namespace Defaults
 	{
 		inline constexpr bool  enabled = true;
-		inline constexpr float size = 14.0f;          // decal width/height in game units (~20 cm)
+		inline constexpr float size = 24.0f;          // decal length in game units (the print itself is ~85% of it)
 		inline constexpr float minStepInterval = 0.12f;  // seconds; ignores double-fired events of one foot
-		inline constexpr float minSpacing = 12.0f;       // game units between two prints of the same foot
+		inline constexpr float minSpacing = 30.0f;       // game units between two prints of the same foot
 		inline constexpr bool  verboseLog = true;      // build 1: log every step for testing
 	}
 
