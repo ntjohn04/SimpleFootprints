@@ -57,6 +57,20 @@ namespace UI
 			if (Checkbox("Verbose log", Settings::verboseLog)) {
 				Settings::ApplyLogLevel();
 			}
+			bool vanillaTex = Settings::debugVanillaTexture;
+			if (ImGui::Checkbox("Use vanilla decal texture", &vanillaTex)) {
+				Settings::debugVanillaTexture = vanillaTex;
+			}
+			ImGui::SetItemTooltip("Test only: places a vanilla impact decal instead of the placeholder.");
+			bool flip = Settings::debugFlipDirection;
+			if (ImGui::Checkbox("Flip projection direction", &flip)) {
+				Settings::debugFlipDirection = flip;
+			}
+			if (ImGui::Button("Place test print now")) {
+				Footprints::PlaceTestPrint();
+			}
+			ImGui::SetItemTooltip("Stamps one print under your right foot on any surface (appears when the menu closes).");
+
 			const auto stats = Footprints::GetStats();
 			ImGui::TextDisabled("Steps: %u   Footprints: %u   Skipped: %u", stats.steps, stats.placed, stats.skipped);
 			const auto material = RE::MaterialIDToString(stats.lastMaterial);

@@ -10,6 +10,9 @@ namespace Footprints
 	// Call at kDataLoaded: creates the in-memory texture set and listens for footsteps.
 	void Install();
 
+	// Debug: queues one print under the player's right foot on whatever surface is there.
+	void PlaceTestPrint();
+
 	struct Stats
 	{
 		std::uint32_t steps;    // player footstep events seen

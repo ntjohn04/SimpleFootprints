@@ -47,6 +47,10 @@ namespace Settings
 	inline std::atomic<bool>  verboseLog{ Defaults::verboseLog };
 	inline std::array<std::atomic<bool>, kSurfaceCount> surfaceOn{};
 
+	// Debug switches (menu only, not saved): isolate why a decal does not show.
+	inline std::atomic<bool> debugVanillaTexture{ false };  // use a vanilla decal texture set instead of ours
+	inline std::atomic<bool> debugFlipDirection{ false };   // project along -normal instead of +normal
+
 	inline constexpr float kMinSize = 4.0f;
 	inline constexpr float kMaxSize = 64.0f;
 
