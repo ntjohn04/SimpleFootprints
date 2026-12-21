@@ -2,6 +2,7 @@
 
 #include <chrono>
 #include <cstring>
+#include <thread>
 #include <xmmintrin.h>
 
 namespace Footprints
@@ -21,6 +22,25 @@ namespace Footprints
 		RE::BGSTextureSet* g_textureSet = nullptr;
 		RE::BGSTextureSet* g_vanillaSet = nullptr;  // a vanilla decal texture set, for comparison and debugging
 		RE::DecalData      g_decalData{};
+
+		// In-memory impact forms: the engine's own impact pipeline places the decal (like Papyrus PlayImpactEffect).
+		RE::BGSImpactData*    g_impact = nullptr;             // our placeholder decal
+		RE::BGSImpactDataSet* g_impactSet = nullptr;          // soft materials -> g_impact
+		RE::BGSImpactData*    g_vanillaImpact = nullptr;      // a vanilla decal impact, for debugging
+		RE::BGSImpactDataSet* g_vanillaImpactSet = nullptr;   // soft materials -> g_vanillaImpact
+		RE::BGSImpactDataSet* g_testSet = nullptr;            // "test print" set, gets whatever material is hit
+		std::thread::id       g_mainThread;
+
+		constexpr std::array kSoftMaterials{ RE::MATERIAL_ID::kSnow, RE::MATERIAL_ID::kSnowStairs, RE::MATERIAL_ID::kMud,
+			RE::MATERIAL_ID::kDirt, RE::MATERIAL_ID::kSand, RE::MATERIAL_ID::kGravel, RE::MATERIAL_ID::kGrass, RE::MATERIAL_ID::kAsh };
+		constexpr const char* kFootNodeNames[2]{ "NPC L Foot [Lft ]", "NPC R Foot [Rft ]" };
+
+		template <class T>
+		T* CreateForm()
+		{
+			const auto factory = RE::IFormFactory::GetConcreteFormFactoryByType<T>();
+			return factory ? factory->Create() : nullptr;
+		}
 
 		std::atomic<std::uint32_t>         g_steps{ 0 };
 		std::atomic<std::uint32_t>         g_placed{ 0 };
@@ -138,44 +158,32 @@ namespace Footprints
 			return hit;
 		}
 
-		void ApplyFootprint(RE::Actor* a_actor, const GroundHit& a_hit, const char* a_footName)
+		void PlayFootprint(RE::Actor* a_actor, Foot a_foot, RE::BGSImpactDataSet* a_set, const char* a_footName)
 		{
+			const auto impacts = RE::BGSImpactManager::GetSingleton();
 			const auto decals = RE::BGSDecalManager::GetSingleton();
-			const auto texSet = Settings::debugVanillaTexture && g_vanillaSet ? g_vanillaSet : g_textureSet;
-			if (!decals || !texSet) {
+			if (!impacts || !a_set) {
 				return;
 			}
-
-			RE::DECAL_CREATION_DATA data{};
-			data.origin = a_hit.point;
-			data.direction = Settings::debugFlipDirection ? -a_hit.normal : a_hit.normal;
-			data.surfaceNormal = a_hit.normal;
-			if (a_hit.ref) {
-				data.objRef = a_hit.ref->GetHandle();
+			if (g_impact) {
+				auto& d = g_impact->dData.data;
+				d.decalMinWidth = d.decalMaxWidth = d.decalMinHeight = d.decalMaxHeight = Settings::size;
 			}
-			data.avObj = RE::NiPointer<RE::NiAVObject>(a_hit.object);
-			data.texSet = texSet;
-			data.width = Settings::size;
-			data.height = Settings::size;
-			data.depth = 16.0f;
-			data.rotation.SetEulerAnglesXYZ(0.0f, 0.0f, a_actor->GetAngleZ());
-			data.parentCell = a_actor->GetParentCell();
-			data.angleThreshold = 60.0f;
-			data.unkBB = 1;  // skip the decal-LOD distance gate: prints are always near the player
 
-			const auto countBefore = decals->decalCount;
-			const auto simpleBefore = decals->simpleDecals.size();
-			const auto allBefore = decals->decals.size();
-			decals->ApplyDecal(data, true);
-			const bool grew = decals->decalCount > countBefore || decals->simpleDecals.size() > simpleBefore ||
-			                  decals->decals.size() > allBefore;
-			if (grew) {
+			// The engine casts from the foot bone along the pick direction, reads the material it hits, looks it up
+			// in the set and places that impact's decal.
+			RE::NiPoint3 down{ 0.0f, 0.0f, -1.0f };
+			const auto   countBefore = decals ? decals->decalCount : 0;
+			const bool   played = impacts->PlayImpactEffect(a_actor, a_set, kFootNodeNames[a_foot], down, 96.0f,
+				  Settings::debugNodeRotation, false);
+			if (played) {
 				++g_placed;
 			}
-			logger::debug("  [{}] decal ({}{}) on '{}' -> count {}->{} simple {}->{} temp {}->{}{}", a_footName,
-				texSet == g_vanillaSet ? "vanilla tex" : "our tex", Settings::debugFlipDirection ? ", flipped" : "",
-				a_hit.object->name.c_str(), countBefore, decals->decalCount, simpleBefore, decals->simpleDecals.size(),
-				allBefore, decals->decals.size(), grew ? "  ACCEPTED" : "  (no change)");
+			logger::debug("  [{}] PlayImpactEffect({}, {}) -> {} (decal count {} -> {}){}", a_footName,
+				a_set == g_vanillaImpactSet ? "vanilla impact" : (a_set == g_testSet ? "test set" : "our impact"),
+				Settings::debugNodeRotation ? "foot rotation" : "no rotation", played ? "true" : "false", countBefore,
+				decals ? decals->decalCount : 0,
+				std::this_thread::get_id() == g_mainThread ? "" : "  [NOT MAIN THREAD]");
 		}
 
 		void HandleStep(Foot a_foot, bool a_force)
@@ -204,7 +212,16 @@ namespace Footprints
 				++g_skipped;
 				return;
 			}
-			ApplyFootprint(player, *hit, footName);
+
+			RE::BGSImpactDataSet* set = Settings::debugVanillaTexture ? g_vanillaImpactSet : g_impactSet;
+			if (a_force && g_testSet) {
+				// Test print: map whatever material is under the foot so it shows on any surface.
+				if (const auto type = RE::BGSMaterialType::GetMaterialType(hit->material)) {
+					g_testSet->impactMap.insert_or_assign(type, Settings::debugVanillaTexture ? g_vanillaImpact : g_impact);
+				}
+				set = g_testSet;
+			}
+			PlayFootprint(player, a_foot, set, footName);
 		}
 
 		class FootstepSink final : public RE::BSTEventSink<RE::BGSFootstepEvent>
@@ -244,7 +261,7 @@ namespace Footprints
 
 				logger::debug("Step '{}'", tag);
 				// Footstep events arrive on animation worker threads; raycast and decal on the main thread.
-				SKSE::GetTaskInterface()->AddTask([f = *foot] { HandleStep(f, false); });
+				SKSE::GetTaskInterface()->AddUITask([f = *foot] { HandleStep(f, false); });
 				return RE::BSEventNotifyControl::kContinue;
 			}
 		};
@@ -332,6 +349,76 @@ namespace Footprints
 		}
 	}
 
+	namespace
+	{
+		RE::BGSImpactData* FindVanillaDecalImpact()
+		{
+			const auto dh = RE::TESDataHandler::GetSingleton();
+			if (!dh) {
+				return nullptr;
+			}
+			for (const auto impact : dh->GetFormArray<RE::BGSImpactData>()) {
+				if (impact && impact->decalTextureSet &&
+					!impact->data.flags.any(RE::BGSImpactData::IMPACT_DATA_DATA::Flag::kNoDecalData)) {
+					return impact;
+				}
+			}
+			return nullptr;
+		}
+
+		RE::BGSImpactDataSet* MakeSet(RE::BGSImpactData* a_impact)
+		{
+			const auto set = CreateForm<RE::BGSImpactDataSet>();
+			if (set && a_impact) {
+				for (const auto id : kSoftMaterials) {
+					if (const auto type = RE::BGSMaterialType::GetMaterialType(id)) {
+						set->impactMap.insert_or_assign(type, a_impact);
+					} else {
+						logger::warn("No material type form for {}", RE::MaterialIDToString(id));
+					}
+				}
+			}
+			return set;
+		}
+
+		bool CreateImpacts()
+		{
+			g_vanillaImpact = FindVanillaDecalImpact();
+			if (!g_vanillaImpact) {
+				logger::error("No vanilla decal impact found to base footprints on");
+				return false;
+			}
+			const auto vtex = g_vanillaImpact->decalTextureSet->GetTexturePath(RE::BSTextureSet::Texture::kDiffuse);
+			logger::info("Vanilla decal impact {:08X} model '{}' decal '{}' orient={} angle={} radius={} duration={}",
+				g_vanillaImpact->GetFormID(), g_vanillaImpact->model.c_str(), vtex ? vtex : "",
+				static_cast<std::uint32_t>(g_vanillaImpact->data.orient.get()), g_vanillaImpact->data.angleThreshold,
+				g_vanillaImpact->data.placementRadius, g_vanillaImpact->data.effectDuration);
+
+			g_impact = CreateForm<RE::BGSImpactData>();
+			if (!g_impact) {
+				logger::error("Could not create the footprint impact");
+				return false;
+			}
+			// Copy the vanilla timing/placement settings; no model, sound or hazard, just our decal.
+			g_impact->data = g_vanillaImpact->data;
+			g_impact->data.orient = RE::BGSImpactData::ORIENTATION::kSurfaceNormal;
+			g_impact->data.soundLevel = RE::SOUND_LEVEL::kSilent;
+			g_impact->data.flags.reset(RE::BGSImpactData::IMPACT_DATA_DATA::Flag::kNoDecalData);
+			g_impact->decalTextureSet = g_textureSet;
+			g_impact->decalTextureSet2 = nullptr;
+			g_impact->sound1 = nullptr;
+			g_impact->sound2 = nullptr;
+			g_impact->hazard = nullptr;
+			g_impact->dData = g_decalData;
+
+			g_impactSet = MakeSet(g_impact);
+			g_vanillaImpactSet = MakeSet(g_vanillaImpact);
+			g_testSet = MakeSet(g_impact);
+			logger::info("Footprint impact sets ready ({} soft materials)", g_impactSet ? g_impactSet->impactMap.size() : 0);
+			return g_impactSet && g_vanillaImpactSet && g_testSet;
+		}
+	}
+
 	std::optional<Settings::Surface> Classify(RE::MATERIAL_ID a_material)
 	{
 		using enum RE::MATERIAL_ID;
@@ -359,7 +446,7 @@ namespace Footprints
 
 	void Install()
 	{
-		if (!CreateTextureSet()) {
+		if (!CreateTextureSet() || !CreateImpacts()) {
 			return;
 		}
 		const auto manager = RE::BGSFootstepManager::GetSingleton();
@@ -371,9 +458,14 @@ namespace Footprints
 		logger::info("Listening for footsteps");
 	}
 
+	void RecordMainThread()
+	{
+		g_mainThread = std::this_thread::get_id();
+	}
+
 	void PlaceTestPrint()
 	{
-		SKSE::GetTaskInterface()->AddTask([] { HandleStep(kRight, true); });
+		SKSE::GetTaskInterface()->AddUITask([] { HandleStep(kRight, true); });
 	}
 
 	Stats GetStats()

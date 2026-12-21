@@ -61,11 +61,12 @@ namespace UI
 			if (ImGui::Checkbox("Use vanilla decal texture", &vanillaTex)) {
 				Settings::debugVanillaTexture = vanillaTex;
 			}
-			ImGui::SetItemTooltip("Test only: places a vanilla impact decal instead of the placeholder.");
-			bool flip = Settings::debugFlipDirection;
-			if (ImGui::Checkbox("Flip projection direction", &flip)) {
-				Settings::debugFlipDirection = flip;
+			ImGui::SetItemTooltip("Test only: plays a vanilla impact (with its own decal) instead of the placeholder.");
+			bool nodeRot = Settings::debugNodeRotation;
+			if (ImGui::Checkbox("Rotate with foot bone", &nodeRot)) {
+				Settings::debugNodeRotation = nodeRot;
 			}
+			ImGui::SetItemTooltip("Test only: orient the print with the foot bone (watch the arrow).");
 			if (ImGui::Button("Place test print now")) {
 				Footprints::PlaceTestPrint();
 			}

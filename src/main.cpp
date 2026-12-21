@@ -10,6 +10,7 @@ SKSEPluginLoad(const SKSE::LoadInterface* a_skse)
 
 	Settings::Load();
 	Settings::ApplyLogLevel();
+	Footprints::RecordMainThread();
 
 	SKSE::GetMessagingInterface()->RegisterListener([](SKSE::MessagingInterface::Message* a_msg) {
 		switch (a_msg->type) {

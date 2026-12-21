@@ -48,8 +48,8 @@ namespace Settings
 	inline std::array<std::atomic<bool>, kSurfaceCount> surfaceOn{};
 
 	// Debug switches (menu only, not saved): isolate why a decal does not show.
-	inline std::atomic<bool> debugVanillaTexture{ false };  // use a vanilla decal texture set instead of ours
-	inline std::atomic<bool> debugFlipDirection{ false };   // project along -normal instead of +normal
+	inline std::atomic<bool> debugVanillaTexture{ false };  // play a vanilla impact (its own decal) instead of ours
+	inline std::atomic<bool> debugNodeRotation{ false };    // orient the decal with the foot bone's rotation
 
 	inline constexpr float kMinSize = 4.0f;
 	inline constexpr float kMaxSize = 64.0f;
