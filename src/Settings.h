@@ -49,7 +49,7 @@ namespace Settings
 
 	// Debug switches (menu only, not saved): isolate why a decal does not show.
 	inline std::atomic<bool> debugVanillaTexture{ false };  // play a vanilla impact (its own decal) instead of ours
-	inline std::atomic<bool> debugNodeRotation{ false };    // orient the decal with the foot bone's rotation
+	inline std::atomic<int>  debugRotationMode{ 0 };        // 0 world, 1 foot bone rotation, 2 foot bone local rotation
 
 	inline constexpr float kMinSize = 4.0f;
 	inline constexpr float kMaxSize = 64.0f;

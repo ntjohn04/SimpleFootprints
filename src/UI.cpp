@@ -46,7 +46,9 @@ namespace UI
 
 			ImGui::SeparatorText("Surfaces");
 			for (std::size_t i = 0; i < Settings::kSurfaceCount; ++i) {
-				Checkbox(Settings::kSurfaceInfo[i].label, Settings::surfaceOn[i]);
+				if (Checkbox(Settings::kSurfaceInfo[i].label, Settings::surfaceOn[i])) {
+					Footprints::RefreshSurfaces();
+				}
 				if (i % 4 != 3 && i + 1 < Settings::kSurfaceCount) {
 					ImGui::SameLine(static_cast<float>((i % 4 + 1) * 110));
 				}
@@ -62,11 +64,18 @@ namespace UI
 				Settings::debugVanillaTexture = vanillaTex;
 			}
 			ImGui::SetItemTooltip("Test only: plays a vanilla impact (with its own decal) instead of the placeholder.");
-			bool nodeRot = Settings::debugNodeRotation;
-			if (ImGui::Checkbox("Rotate with foot bone", &nodeRot)) {
-				Settings::debugNodeRotation = nodeRot;
+			int rotation = Settings::debugRotationMode;
+			ImGui::TextUnformatted("Print rotation:");
+			ImGui::SameLine();
+			bool rotChanged = ImGui::RadioButton("World", &rotation, 0);
+			ImGui::SameLine();
+			rotChanged |= ImGui::RadioButton("Foot bone", &rotation, 1);
+			ImGui::SameLine();
+			rotChanged |= ImGui::RadioButton("Foot bone (local)", &rotation, 2);
+			if (rotChanged) {
+				Settings::debugRotationMode = rotation;
 			}
-			ImGui::SetItemTooltip("Test only: orient the print with the foot bone (watch the arrow).");
+			ImGui::SetItemTooltip("Test only: which rotation makes the yellow arrow point where you walk?");
 			if (ImGui::Button("Place test print now")) {
 				Footprints::PlaceTestPrint();
 			}
@@ -83,6 +92,7 @@ namespace UI
 				Settings::ResetToDefaults();
 				Settings::Save();
 				Settings::ApplyLogLevel();
+				Footprints::RefreshSurfaces();
 			}
 		}
 	}

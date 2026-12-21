@@ -13,14 +13,17 @@ namespace Footprints
 	// Call at kDataLoaded: creates the in-memory texture set and listens for footsteps.
 	void Install();
 
+	// Rebuilds which materials take footprints from the surface settings. Main thread only.
+	void RefreshSurfaces();
+
 	// Debug: queues one print under the player's right foot on whatever surface is there.
 	void PlaceTestPrint();
 
 	struct Stats
 	{
 		std::uint32_t steps;    // player footstep events seen
-		std::uint32_t placed;   // decals the decal manager accepted
-		std::uint32_t skipped;  // steps on hard ground or disabled surfaces
+		std::uint32_t placed;   // impacts the engine played (soft ground)
+		std::uint32_t skipped;  // impacts the engine declined (hard ground or disabled surface)
 		RE::MATERIAL_ID lastMaterial;
 	};
 	Stats GetStats();
