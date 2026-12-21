@@ -26,25 +26,54 @@ namespace Footprints
 			kFootwear
 		};
 
-		// One print = texture set -> impact (decal) -> impact data sets. Built in memory at startup.
-		struct Print
+		// Surface look of a print: "snow" keeps the subtle snow look, "earth" (dirt, sand, mud, gravel, grass, ash) is
+		// much stronger, because a soft print disappears into those busy, mid-tone ground textures.
+		enum Look : std::uint8_t
 		{
-			const char*           diffuse;  // relative to Data\Textures\, as vanilla texture sets store paths
-			const char*           normal;
+			kSnowLook,
+			kEarthLook,
+			kLookCount
+		};
+
+		// One look of one print: texture set -> impact (the decal).
+		struct Variant
+		{
+			std::string           diffuse;  // relative to Data\Textures\, as vanilla texture sets store paths
 			RE::BGSTextureSet*    texture{ nullptr };
 			RE::DecalData         textureDecal{};
 			RE::BGSImpactData*    impact{ nullptr };
-			RE::BGSImpactDataSet* soft{ nullptr };  // enabled soft materials -> impact
-			RE::BGSImpactDataSet* all{ nullptr };   // every material -> impact (debug buttons)
 		};
+
+		// One print (kind x foot): its looks, plus impact data sets mapping materials to the right look.
+		struct Print
+		{
+			std::string                     normal;
+			std::array<Variant, kLookCount> looks;
+			RE::BGSImpactDataSet*           soft{ nullptr };  // enabled soft materials -> snow / earth look
+			RE::BGSImpactDataSet*           all{ nullptr };   // every material -> snow / earth look (debug buttons)
+		};
+
+		Print MakePrint(std::string_view a_kind, std::string_view a_side)
+		{
+			const auto base = "SimpleFootprints\\"s + std::string(a_kind);
+			Print print;
+			print.normal = base + "_" + std::string(a_side) + "_n.dds";
+			print.looks[kSnowLook].diffuse = base + "_snow_" + std::string(a_side) + ".dds";
+			print.looks[kEarthLook].diffuse = base + "_earth_" + std::string(a_side) + ".dds";
+			return print;
+		}
+
 		// [kind][foot]. Verified in game: each foot needs the texture generated for the opposite side (whether the
 		// projection or the generator's side convention is the cause doesn't matter, this pairing looks right).
 		std::array<std::array<Print, 2>, 2> g_prints{ {
-			{ { { "SimpleFootprints\\barefoot_r.dds", "SimpleFootprints\\barefoot_r_n.dds" },
-				{ "SimpleFootprints\\barefoot_l.dds", "SimpleFootprints\\barefoot_l_n.dds" } } },
-			{ { { "SimpleFootprints\\footwear_r.dds", "SimpleFootprints\\footwear_r_n.dds" },
-				{ "SimpleFootprints\\footwear_l.dds", "SimpleFootprints\\footwear_l_n.dds" } } },
+			{ MakePrint("barefoot", "r"), MakePrint("barefoot", "l") },
+			{ MakePrint("footwear", "r"), MakePrint("footwear", "l") },
 		} };
+
+		Look LookFor(RE::MATERIAL_ID a_material)
+		{
+			return a_material == RE::MATERIAL_ID::kSnow || a_material == RE::MATERIAL_ID::kSnowStairs ? kSnowLook : kEarthLook;
+		}
 		constexpr float kWidthRatio = 0.5f;  // textures are 1:2 (width:length)
 
 		constexpr const char* kFootNodeNames[2]{ "NPC L Foot [Lft ]", "NPC R Foot [Rft ]" };
@@ -137,12 +166,16 @@ namespace Footprints
 			const auto impacts = RE::BGSImpactManager::GetSingleton();
 			auto&      print = g_prints[CurrentKind(a_actor)][a_foot];
 			const auto set = a_anySurface ? print.all : print.soft;
-			if (!impacts || !set || !print.impact) {
+			if (!impacts || !set) {
 				return false;
 			}
-			auto& d = print.impact->dData.data;
-			d.decalMinHeight = d.decalMaxHeight = Settings::size;
-			d.decalMinWidth = d.decalMaxWidth = Settings::size * kWidthRatio;
+			for (auto& look : print.looks) {
+				if (look.impact) {
+					auto& d = look.impact->dData.data;
+					d.decalMinHeight = d.decalMaxHeight = Settings::size;
+					d.decalMinWidth = d.decalMaxWidth = Settings::size * kWidthRatio;
+				}
+			}
 			return impacts->PlayImpactEffect(a_actor, set, kFootNodeNames[a_foot], a_direction, a_length, false, false);
 		}
 
@@ -317,16 +350,18 @@ namespace Footprints
 			const auto prefix = vanilla ? CalibratePathPrefix(vanilla) : std::nullopt;
 			for (auto& kind : g_prints) {
 				for (auto& print : kind) {
-					print.texture = CreateForm<RE::BGSTextureSet>();
-					if (!print.texture) {
-						logger::error("Could not create a footprint texture set");
-						return false;
-					}
-					print.texture->SetTexturePath(Tex::kDiffuse, print.diffuse);
-					print.texture->SetTexturePath(Tex::kNormal, print.normal);
-					if (prefix) {
-						print.texture->textureFileIDs[Tex::kDiffuse].GenerateFromPath((*prefix + print.diffuse).c_str());
-						print.texture->textureFileIDs[Tex::kNormal].GenerateFromPath((*prefix + print.normal).c_str());
+					for (auto& look : print.looks) {
+						look.texture = CreateForm<RE::BGSTextureSet>();
+						if (!look.texture) {
+							logger::error("Could not create a footprint texture set");
+							return false;
+						}
+						look.texture->SetTexturePath(Tex::kDiffuse, look.diffuse.c_str());
+						look.texture->SetTexturePath(Tex::kNormal, print.normal.c_str());
+						if (prefix) {
+							look.texture->textureFileIDs[Tex::kDiffuse].GenerateFromPath((*prefix + look.diffuse).c_str());
+							look.texture->textureFileIDs[Tex::kNormal].GenerateFromPath((*prefix + print.normal).c_str());
+						}
 					}
 				}
 			}
@@ -351,34 +386,25 @@ namespace Footprints
 			return nullptr;
 		}
 
-		// Maps every enabled soft surface's material(s) to a_impact.
-		void FillSoftSet(RE::BGSImpactDataSet* a_set, RE::BGSImpactData* a_impact)
+		// Maps material types to the print's snow or earth look; a_softOnly limits it to enabled soft surfaces.
+		void FillSet(RE::BGSImpactDataSet* a_set, const Print& a_print, bool a_softOnly)
 		{
-			if (!a_set || !a_impact) {
+			if (!a_set) {
 				return;
 			}
 			a_set->impactMap.clear();
-			const auto dh = RE::TESDataHandler::GetSingleton();
-			for (const auto type : dh->GetFormArray<RE::BGSMaterialType>()) {
+			for (const auto type : RE::TESDataHandler::GetSingleton()->GetFormArray<RE::BGSMaterialType>()) {
 				if (!type) {
 					continue;
 				}
-				const auto surface = Classify(type->materialID);
-				if (surface && Settings::IsOn(*surface)) {
-					a_set->impactMap.insert_or_assign(type, a_impact);
+				if (a_softOnly) {
+					const auto surface = Classify(type->materialID);
+					if (!surface || !Settings::IsOn(*surface)) {
+						continue;
+					}
 				}
-			}
-		}
-
-		// Maps every material to a_impact.
-		void FillAllSet(RE::BGSImpactDataSet* a_set, RE::BGSImpactData* a_impact)
-		{
-			if (!a_set || !a_impact) {
-				return;
-			}
-			for (const auto type : RE::TESDataHandler::GetSingleton()->GetFormArray<RE::BGSMaterialType>()) {
-				if (type) {
-					a_set->impactMap.insert_or_assign(type, a_impact);
+				if (const auto impact = a_print.looks[LookFor(type->materialID)].impact) {
+					a_set->impactMap.insert_or_assign(type, impact);
 				}
 			}
 		}
@@ -394,41 +420,46 @@ namespace Footprints
 
 			for (auto& kind : g_prints) {
 				for (auto& print : kind) {
-					const auto impact = print.impact = CreateForm<RE::BGSImpactData>();
 					print.soft = CreateForm<RE::BGSImpactDataSet>();
 					print.all = CreateForm<RE::BGSImpactDataSet>();
-					if (!impact || !print.soft || !print.all) {
-						logger::error("Could not create the footprint impact forms");
+					if (!print.soft || !print.all) {
+						logger::error("Could not create the footprint impact data sets");
 						return false;
 					}
-					// Vanilla placement settings; no model, sound or hazard, just our decal.
-					impact->data = vanilla->data;
-					impact->data.orient = RE::BGSImpactData::ORIENTATION::kSurfaceNormal;
-					impact->data.soundLevel = RE::SOUND_LEVEL::kSilent;
-					impact->data.flags.reset(RE::BGSImpactData::IMPACT_DATA_DATA::Flag::kNoDecalData);
-					impact->decalTextureSet = print.texture;
-					impact->decalTextureSet2 = nullptr;
-					impact->sound1 = nullptr;
-					impact->sound2 = nullptr;
-					impact->hazard = nullptr;
+					for (auto& look : print.looks) {
+						const auto impact = look.impact = CreateForm<RE::BGSImpactData>();
+						if (!impact) {
+							logger::error("Could not create a footprint impact");
+							return false;
+						}
+						// Vanilla placement settings; no model, sound or hazard, just our decal.
+						impact->data = vanilla->data;
+						impact->data.orient = RE::BGSImpactData::ORIENTATION::kSurfaceNormal;
+						impact->data.soundLevel = RE::SOUND_LEVEL::kSilent;
+						impact->data.flags.reset(RE::BGSImpactData::IMPACT_DATA_DATA::Flag::kNoDecalData);
+						impact->decalTextureSet = look.texture;
+						impact->decalTextureSet2 = nullptr;
+						impact->sound1 = nullptr;
+						impact->sound2 = nullptr;
+						impact->hazard = nullptr;
 
-					// Decal block: vanilla values with our size, no parallax, low shininess, and the whole texture
-					// (vanilla decal textures are 2x2 sheets of variants; without kNoSubtextures only one quadrant shows).
-					impact->dData = vanilla->dData;
-					auto& d = impact->dData.data;
-					d.decalMinHeight = d.decalMaxHeight = Settings::size;
-					d.decalMinWidth = d.decalMaxWidth = Settings::size * kWidthRatio;
-					d.shininess = 10.0f;
-					d.flags = static_cast<RE::DECAL_DATA_DATA::Flag>(
-						(d.flags & ~RE::DECAL_DATA_DATA::kParallax) | RE::DECAL_DATA_DATA::kNoSubtextures);
-					d.color = { 255, 255, 255, 255 };
-					print.textureDecal = impact->dData;
-					print.texture->decalData = &print.textureDecal;
-
-					FillAllSet(print.all, impact);
+						// Decal block: vanilla values with our size, no parallax, low shininess, and the whole texture
+						// (vanilla decal textures are 2x2 sheets of variants; without kNoSubtextures only one quadrant shows).
+						impact->dData = vanilla->dData;
+						auto& d = impact->dData.data;
+						d.decalMinHeight = d.decalMaxHeight = Settings::size;
+						d.decalMinWidth = d.decalMaxWidth = Settings::size * kWidthRatio;
+						d.shininess = 10.0f;
+						d.flags = static_cast<RE::DECAL_DATA_DATA::Flag>(
+							(d.flags & ~RE::DECAL_DATA_DATA::kParallax) | RE::DECAL_DATA_DATA::kNoSubtextures);
+						d.color = { 255, 255, 255, 255 };
+						look.textureDecal = impact->dData;
+						look.texture->decalData = &look.textureDecal;
+					}
+					FillSet(print.all, print, false);
 				}
 			}
-			const auto& d = g_prints[0][0].impact->dData.data;
+			const auto& d = g_prints[0][0].looks[kSnowLook].impact->dData.data;
 			logger::info("Footprint decals: depth={} flags={:02X}", d.depth, static_cast<std::uint8_t>(d.flags));
 			RefreshSurfaces();
 			return true;
@@ -484,7 +515,7 @@ namespace Footprints
 		// Runs on the main thread (startup or the settings menu), same as every impact lookup.
 		for (auto& kind : g_prints) {
 			for (auto& print : kind) {
-				FillSoftSet(print.soft, print.impact);
+				FillSet(print.soft, print, true);
 			}
 		}
 		const auto set = g_prints[0][0].soft;

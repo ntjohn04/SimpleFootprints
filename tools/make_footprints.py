@@ -10,8 +10,8 @@ If a depth PNG is missing (or --regenerate is given) it is generated procedurall
 (any size, but keep the 1:2 width:height aspect) and re-run this script.
 
 Outputs:
-    data/Textures/SimpleFootprints/{barefoot,footwear}_{l,r}.dds     diffuse: neutral tint + alpha from depth
-    data/Textures/SimpleFootprints/{barefoot,footwear}_{l,r}_n.dds   normal map from depth
+    data/Textures/SimpleFootprints/{barefoot,footwear}_{snow,earth}_{l,r}.dds   diffuse (darkening + depth cues)
+    data/Textures/SimpleFootprints/{barefoot,footwear}_{l,r}_n.dds              normal map from depth
     textures_src/preview.png                                          trails on snow / dirt / sand
 
 Usage: .venv/Scripts/python.exe tools/make_footprints.py [--regenerate]
@@ -34,6 +34,17 @@ KINDS = ("barefoot", "footwear")
 # uniform multiply that keeps the ground's own hue; a grey tint visibly shifts blue snow toward warm.
 TINT = (4, 4, 5)
 MAX_ALPHA = {"barefoot": 0.30, "footwear": 0.27}
+
+# Two looks per print, from the same depth map. Depth cues without a parallax shader:
+#   floor - darkening of the bottom of the print
+#   wall  - extra darkening just inside the edge (the dent's walls are in shade): reads as depth, not as a stain
+#   lip   - faint lightening just outside the edge (pushed-up material)
+# "snow" is the approved snow look; "earth" (dirt, sand, mud, gravel, grass, ash) is much stronger, because a
+# soft print disappears into those busy, mid-tone ground textures.
+SURFACES = {
+    "snow": dict(scale=1.0, floor=0.80, wall=0.55, lip=0.10),
+    "earth": dict(scale=2.0, floor=0.80, wall=0.60, lip=0.07),
+}
 NORMAL_STRENGTH = 1.4
 
 
@@ -168,11 +179,27 @@ def load_or_make_depth(kind, regenerate):
 # Texture building
 # ---------------------------------------------------------------------------------------------------------------
 
-def make_diffuse(depth, kind):
-    alpha = np.clip(depth, 0, 1) ** 1.15 * MAX_ALPHA[kind]
+def make_diffuse(depth, kind, surface):
+    look = SURFACES[surface]
+    d = np.clip(depth, 0, 1)
+    soft = gaussian_blur(d, 2.0)
+    gy, gx = np.gradient(soft)
+    edge = np.sqrt(gx ** 2 + gy ** 2)
+    edge /= max(edge.max(), 1e-6)
+    wall = edge * np.clip(d * 3.0, 0, 1)                         # inside half of the edge band only
+    dark = MAX_ALPHA[kind] * look["scale"] * (look["floor"] * d ** 1.15 + look["wall"] * wall)
+
+    halo = gaussian_blur(d, 7.0) - d                              # positive just outside the print
+    lip = np.clip(halo, 0, None) * np.clip(1 - d * 4, 0, 1)
+    lip /= max(lip.max(), 1e-6)
+    light = look["lip"] * lip
+
+    # One colour per texel: lighten (white) where the lip wins, darken (near-black) elsewhere.
+    signed = light - dark
     rgba = np.zeros((H, W, 4))
-    rgba[..., 0], rgba[..., 1], rgba[..., 2] = TINT
-    rgba[..., 3] = alpha * 255
+    color = np.where(signed[..., None] > 0, np.array([255.0, 255.0, 255.0]), np.array(TINT, dtype=np.float64))
+    rgba[..., :3] = color
+    rgba[..., 3] = np.clip(np.abs(signed), 0, 0.85) * 255
     return rgba
 
 
@@ -245,6 +272,9 @@ def composite(bg, diffuse, normal, x, y):
     return bg
 
 
+PREVIEW_SURFACE = {"snow": "snow", "dirt": "earth", "sand": "earth"}
+
+
 def make_preview(textures):
     scale = 0.5
     pw, ph = int(W * scale), int(H * scale)
@@ -257,8 +287,11 @@ def make_preview(textures):
             tile = ground_tile(gcolor, tile_w, tile_h, seed=gi * 10 + col)
             for step in range(4):
                 side = "l" if step % 2 == 0 else "r"
-                diff = np.asarray(Image.fromarray(textures[kind, side][0].astype(np.uint8), "RGBA").resize((pw, ph), Image.LANCZOS), dtype=np.float64)
-                norm = np.asarray(Image.fromarray(textures[kind, side][1][..., :3].astype(np.uint8), "RGB").resize((pw, ph), Image.LANCZOS), dtype=np.float64)
+                diffuse, normal = textures[kind, PREVIEW_SURFACE[gname], side]
+                diff = np.dstack([
+                    np.asarray(Image.fromarray(diffuse[..., :3].astype(np.uint8), "RGB").resize((pw, ph), Image.LANCZOS), dtype=np.float64),
+                    np.asarray(Image.fromarray(diffuse[..., 3].astype(np.uint8), "L").resize((pw, ph), Image.LANCZOS), dtype=np.float64)])
+                norm = np.asarray(Image.fromarray(normal[..., :3].astype(np.uint8), "RGB").resize((pw, ph), Image.LANCZOS), dtype=np.float64)
                 x = tile_w // 2 - pw + (pw // 2 if side == "r" else -pw // 4) + pw // 4
                 y = tile_h - ph - 10 - step * int(ph * 1.05)
                 composite(tile, diff, norm, x, max(0, y))
@@ -281,15 +314,22 @@ def main():
     regenerate = "--regenerate" in sys.argv
     SRC.mkdir(exist_ok=True)
     OUT.mkdir(parents=True, exist_ok=True)
+    for old in OUT.glob("*.dds"):
+        old.unlink()  # drop textures from earlier layouts
     textures = {}
+    written = 0
     for kind in KINDS:
         depth_r = load_or_make_depth(kind, regenerate)
         for side, depth in (("r", depth_r), ("l", depth_r[:, ::-1])):
-            diffuse, normal = make_diffuse(depth, kind), make_normal(depth)
-            write_dds(OUT / f"{kind}_{side}.dds", diffuse)
+            normal = make_normal(depth)
             write_dds(OUT / f"{kind}_{side}_n.dds", normal)
-            textures[kind, side] = (diffuse, normal)
-    print(f"wrote {len(textures) * 2} DDS files to {OUT.relative_to(ROOT)}")
+            written += 1
+            for surface in SURFACES:
+                diffuse = make_diffuse(depth, kind, surface)
+                write_dds(OUT / f"{kind}_{surface}_{side}.dds", diffuse)
+                textures[kind, surface, side] = (diffuse, normal)
+                written += 1
+    print(f"wrote {written} DDS files to {OUT.relative_to(ROOT)}")
     make_preview(textures)
 
 
