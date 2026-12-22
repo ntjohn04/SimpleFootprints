@@ -64,8 +64,11 @@ namespace Creatures
 					break;
 				}
 			}
+			const auto editorID = Lower(a_race->GetFormEditorID() ? a_race->GetFormEditorID() : "");
+			if (editorID.find("skeleton") != std::string::npos || editorID.find("soulcairnkeeper") != std::string::npos) {
+				found = nullptr;  // skeleton enemies share the draugr skeleton: no fleshy prints for bare bones
+			}
 			if (found) {
-				const auto editorID = Lower(a_race->GetFormEditorID() ? a_race->GetFormEditorID() : "");
 				for (const auto& over : kOverrides) {
 					if (std::string_view(over.profile->skeleton) == found->skeleton && editorID.find(over.editorID) != std::string::npos) {
 						found = over.profile;
