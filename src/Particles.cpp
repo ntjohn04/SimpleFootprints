@@ -32,16 +32,27 @@ namespace Particles
 			return name;
 		}
 
-		std::string ModelPath(Surface a_surface, int a_copy)
+		// The engine keeps the model-name pointer we pass to PlaceParticleEffect and loads the model later
+		// (BSTempEffectParticle::modelName), so every path must live for the whole session.
+		const std::string& ModelPath(Surface a_surface, int a_copy)
 		{
-			return std::format("SimpleFootprints\\puff_{}_{}.nif", SurfaceName(a_surface), a_copy);
+			static const auto paths = [] {
+				std::array<std::array<std::string, kCopies>, Settings::kSurfaceCount> all;
+				for (std::size_t s = 0; s < Settings::kSurfaceCount; ++s) {
+					for (int c = 0; c < kCopies; ++c) {
+						all[s][c] = std::format("SimpleFootprints\\puff_{}_{}.nif", SurfaceName(static_cast<Surface>(s)), c);
+					}
+				}
+				return all;
+			}();
+			return paths[static_cast<std::size_t>(a_surface)][a_copy];
 		}
 
 		RE::NiNode* Template(Surface a_surface, int a_copy)
 		{
 			auto& slot = g_templates[static_cast<std::size_t>(a_surface)][a_copy];
 			if (!slot) {
-				const auto path = ModelPath(a_surface, a_copy);
+				const auto& path = ModelPath(a_surface, a_copy);
 				RE::BSModelDB::DBTraits::ArgsType args{};
 				const auto result = RE::BSModelDB::Demand(path.c_str(), slot, args);
 				logger::info("Loaded puff template '{}' -> {} (error code {})", path, slot ? "ok" : "FAILED", static_cast<int>(result));
@@ -131,29 +142,41 @@ namespace Particles
 			return static_cast<int>(g_live.size());
 		}
 
-		// Reads back what the spawned clone actually got, once the engine has finished cloning it.
-		void CheckClone(RE::NiPointer<RE::BSTempEffectParticle> a_effect, float a_expectedSpeed, int a_framesLeft)
+		struct Pending
 		{
-			if (!a_effect) {
-				return;
-			}
-			if (!a_effect->particleObject) {
-				if (a_framesLeft > 0) {
-					SKSE::GetTaskInterface()->AddUITask([a_effect, a_expectedSpeed, a_framesLeft] { CheckClone(a_effect, a_expectedSpeed, a_framesLeft - 1); });
-				} else {
-					g_lastCheck = "clone never appeared";
+			RE::NiPointer<RE::BSTempEffectParticle> effect;
+			float                                   expectedSpeed;
+		};
+		std::vector<Pending> g_pending;
+
+		// Reads back what spawned clones actually got, once the engine has finished cloning them.
+		// Runs on the main thread at each spawn (the engine clones in the background in between).
+		void CheckClones()
+		{
+			std::erase_if(g_pending, [](const Pending& a_pending) {
+				const auto& effect = a_pending.effect;
+				if (!effect) {
+					return true;
 				}
-				return;
-			}
-			std::string result = "clone has no emitter";
-			ForEachParticleSystem(a_effect->particleObject.get(), [&](RE::NiParticleSystem* a_system) {
-				if (const auto emitter = FindEmitter(a_system)) {
-					result = std::format("clone speed {:.1f} (set {:.1f}){}", emitter->speed, a_expectedSpeed,
-						std::abs(emitter->speed - a_expectedSpeed) < 0.01f ? " - edits reach the puffs" : " - MISMATCH");
+				if (!effect->particleObject) {
+					if (effect->age < effect->lifetime) {
+						return false;  // still cloning: look again next time
+					}
+					g_lastCheck = "clone never appeared (model did not load?)";
+					logger::debug("  puff check: {}", g_lastCheck);
+					return true;
 				}
+				std::string result = "clone has no emitter";
+				ForEachParticleSystem(effect->particleObject.get(), [&](RE::NiParticleSystem* a_system) {
+					if (const auto emitter = FindEmitter(a_system)) {
+						result = std::format("clone speed {:.1f} (set {:.1f}){}", emitter->speed, a_pending.expectedSpeed,
+							std::abs(emitter->speed - a_pending.expectedSpeed) < 0.01f ? " - edits reach the puffs" : " - MISMATCH");
+					}
+				});
+				g_lastCheck = result;
+				logger::debug("  puff check: {}", result);
+				return true;
 			});
-			g_lastCheck = result;
-			logger::debug("  puff check: {}", result);
 		}
 
 		void Spawn(RE::Actor* a_actor, const RE::NiPoint3& a_foot, Surface a_surface, const char* a_reason)
@@ -162,6 +185,7 @@ namespace Particles
 			if (!cell) {
 				return;
 			}
+			CheckClones();
 			const auto& profile = g_profiles[static_cast<std::size_t>(a_surface)];
 			if (PruneAndCountAlive() >= kMaxAlive) {
 				logger::debug("  puff skipped: {} already alive", kMaxAlive);
@@ -181,14 +205,16 @@ namespace Particles
 			const float behind = std::atan2(-std::cos(heading), -std::sin(heading)) + Rad(jitter(g_rng));
 			Apply(root, profile, behind);
 
-			const auto          path = ModelPath(a_surface, copy);
+			const auto&         path = ModelPath(a_surface, copy);
 			const auto          pos = GroundBelow(a_actor, a_foot);
 			const RE::NiMatrix3 upright{};
 			const float         lifetime = profile.life + profile.lifeVariation + 0.5f;
 			const auto          effect = cell->PlaceParticleEffect(lifetime, path.c_str(), upright, pos, 1.0f, 0, nullptr);
 			if (effect) {
 				g_live.emplace_back(effect);
-				CheckClone(RE::NiPointer<RE::BSTempEffectParticle>(effect), profile.speed, 60);
+				if (g_pending.size() < 16) {
+					g_pending.push_back({ RE::NiPointer<RE::BSTempEffectParticle>(effect), profile.speed });
+				}
 			}
 			logger::debug("  puff {} '{}' ({}) -> {}, {} alive", SurfaceName(a_surface), path, a_reason, effect ? "spawned" : "FAILED", g_live.size());
 		}
