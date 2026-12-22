@@ -24,6 +24,11 @@ $env:X_VCPKG_REGISTRIES_CACHE = Join-Path $vcpkgDir 'registries'
 New-Item -ItemType Directory -Force $env:VCPKG_DOWNLOADS, $env:VCPKG_DEFAULT_BINARY_CACHE, $env:X_VCPKG_REGISTRIES_CACHE | Out-Null
 $vcpkgOpts = "--x-buildtrees-root=$vcpkgDir\buildtrees;--x-packages-root=$vcpkgDir\packages"
 
+# The puff meshes are derived from a vanilla game mesh, so they're generated locally rather than kept in git.
+if (-not (Test-Path (Join-Path $root 'data\Meshes\SimpleFootprints\puffs\*.nif'))) {
+	throw 'Puff meshes missing: run tools\make_puff.py "<Skyrim Data folder>" first (see README).'
+}
+
 $buildDir = Join-Path $root "build\$Config"
 cmake -S $root -B $buildDir -G Ninja `
 	"-DCMAKE_BUILD_TYPE=$Config" `

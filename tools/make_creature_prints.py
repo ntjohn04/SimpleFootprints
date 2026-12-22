@@ -112,19 +112,6 @@ def bird_claw():
     return finish(depth, seed=51, blur=1.8)
 
 
-def big_round_pad():
-    # Mammoth: a big, nearly round print with a rough edge, a cracked uneven sole and small nail marks along the
-    # front edge.
-    u, v = grid()
-    r = np.hypot(u / 0.86, v / 0.82) + 0.06 * mf.value_noise(61, 3)
-    depth = (r <= 1).astype(np.float64) * (0.7 + 0.2 * np.clip(r, 0, 1))
-    cracks = np.abs(mf.value_noise(62, 6, octaves=2))
-    depth -= (r <= 1) * 0.25 * np.exp(-(cracks / 0.03) ** 2)
-    for a in np.radians((-50, -25, 0, 25, 50)):
-        depth = np.maximum(depth, blob(u, v, 0.80 * np.sin(a), 0.76 * np.cos(a), 0.10, 0.07, -a) * 1.0)
-    return finish(depth, seed=63, blur=2.5, noise=0.15)
-
-
 def troll_foot():
     # Trolls: a big flat foot (heel at the back) with three short, nubby toes splayed at the front, joined near
     # their bases by shallow webbing, each ending in a small claw point.
@@ -150,7 +137,6 @@ SHAPES = {
     "bird_claw": bird_claw,
     "troll_foot": troll_foot,
 }
-UNUSED = {"big_round_pad": big_round_pad}  # drawn, not shipped (only right at an exact size)
 
 
 def load_or_make(shape, regenerate):

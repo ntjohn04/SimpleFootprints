@@ -10,6 +10,7 @@ If a depth PNG is missing (or --regenerate is given) it is generated procedurall
 (any size, but keep the 1:2 width:height aspect) and re-run this script.
 
 Outputs:
+    (all DDS are BC3 / DXT5 with mipmaps)
     data/Textures/SimpleFootprints/barefoot_{l,r}.dds                   diffuse, one look for every surface
     data/Textures/SimpleFootprints/footwear_{surface}_{l,r}.dds         diffuse per surface (see LOOKS)
     data/Textures/SimpleFootprints/{barefoot,footwear}_{l,r}_n.dds              normal map from depth
@@ -17,6 +18,7 @@ Outputs:
 
 Usage: .venv/Scripts/python.exe tools/make_footprints.py [--regenerate]
 """
+import io
 import struct
 import sys
 from pathlib import Path
@@ -231,24 +233,29 @@ def make_normal(depth):
 
 
 def write_dds(path, rgba):
-    """Uncompressed 32-bit BGRA DDS with a full mip chain."""
+    """BC3 (DXT5) compressed DDS with a full mip chain: a quarter of the uncompressed size, and soft alpha gradients
+    like ours survive it well. (BC7 would be marginally better but needs an external encoder.)"""
     # Colour and alpha are downsampled separately: Pillow's RGBA resize premultiplies alpha, which would blacken
     # the colour of transparent texels (and all of a normal map, whose alpha is 0).
-    levels = []
     data = np.clip(rgba, 0, 255).round().astype(np.uint8)
+    h, w = data.shape[:2]
     rgb, alpha = Image.fromarray(data[..., :3], "RGB"), Image.fromarray(data[..., 3], "L")
-    w, h = rgb.size
+    body, levels, lw, lh = b"", 0, w, h
     while True:
-        levels.append(np.dstack([np.asarray(rgb), np.asarray(alpha)]))
-        if w == 1 and h == 1:
+        level = Image.fromarray(np.dstack([np.asarray(rgb), np.asarray(alpha)]), "RGBA")
+        encoded = io.BytesIO()
+        level.save(encoded, "DDS", pixel_format="DXT5")
+        body += encoded.getvalue()[128:]  # Pillow's own header is 4 + 124 bytes; keep the blocks
+        levels += 1
+        if lw == 1 and lh == 1:
             break
-        w, h = max(1, w // 2), max(1, h // 2)
-        rgb, alpha = rgb.resize((w, h), Image.BOX), alpha.resize((w, h), Image.BOX)
-    flags = 0x1 | 0x2 | 0x4 | 0x8 | 0x1000 | 0x20000
-    pixel_format = struct.pack("<II4sIIIII", 32, 0x1 | 0x40, b"\0\0\0\0", 32, 0x00FF0000, 0x0000FF00, 0x000000FF, 0xFF000000)
-    header = struct.pack("<IIIIIII", 124, flags, H, W, W * 4, 0, len(levels)) + b"\0" * 44 + pixel_format
-    header += struct.pack("<IIIII", 0x8 | 0x1000 | 0x400000, 0, 0, 0, 0)
-    body = b"".join(level[..., [2, 1, 0, 3]].tobytes() for level in levels)
+        lw, lh = max(1, lw // 2), max(1, lh // 2)
+        rgb, alpha = rgb.resize((lw, lh), Image.BOX), alpha.resize((lw, lh), Image.BOX)
+    flags = 0x1 | 0x2 | 0x4 | 0x1000 | 0x20000 | 0x80000  # caps, height, width, pixel format, mip count, linear size
+    pixel_format = struct.pack("<II4sIIIII", 32, 0x4, b"DXT5", 0, 0, 0, 0, 0)
+    top_size = max(1, (w + 3) // 4) * max(1, (h + 3) // 4) * 16
+    header = struct.pack("<IIIIIII", 124, flags, h, w, top_size, 0, levels) + b"\0" * 44 + pixel_format
+    header += struct.pack("<IIIII", 0x8 | 0x1000 | 0x400000, 0, 0, 0, 0)  # complex, texture, mipmap
     path.write_bytes(b"DDS " + header + body)
 
 

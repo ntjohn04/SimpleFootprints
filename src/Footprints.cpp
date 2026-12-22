@@ -5,14 +5,14 @@
 
 #include <chrono>
 #include <cstring>
-#include <thread>
 
 // How a footprint gets placed:
-//   1. The engine fires BGSFootstepEvent (on an animation worker thread) when a foot plants.
+//   1. The engine fires BGSFootstepEvent (on an animation worker thread) when a foot plants, for any actor.
 //   2. We queue a main-thread task that calls BGSImpactManager::PlayImpactEffect from that foot bone, straight down.
 //   3. The engine raycasts, reads the ground material itself and, if our in-memory impact data set maps that material,
 //      places our impact's decal. Hard ground (stone, wood, ...) simply isn't in the set, so nothing is placed.
-// Nothing is saved: the forms are created in memory at startup and decals are temporary effects.
+// No save data of our own: the forms are created in memory at startup. (The engine keeps recent decals in a save
+// like any other decal; without the mod they simply don't show.) NPCs and creatures: see Creatures.h.
 namespace Footprints
 {
 	namespace
@@ -114,14 +114,8 @@ namespace Footprints
 		constexpr const char* kFootNodeNames[2]{ "NPC L Foot [Lft ]", "NPC R Foot [Rft ]" };
 		constexpr float       kPickLength = 96.0f;  // game units below the foot bone to search for ground
 
-
-		std::thread::id g_mainThread;
-
-		std::atomic<std::uint32_t>         g_steps{ 0 };
 		std::atomic<std::uint32_t>         g_placed{ 0 };
-		std::atomic<std::uint32_t>         g_skipped{ 0 };
 		std::atomic<RE::MATERIAL_ID>       g_lastMaterial{ RE::MATERIAL_ID::kNone };
-		std::atomic<std::uint32_t>         g_spaced{ 0 };
 		std::atomic<Ground>                g_ground{ Ground::kUnknown };
 		std::array<std::atomic<double>, 2> g_lastStepTime{};  // seconds, steady clock
 		std::atomic<double>                g_lastLandingTime{ 0.0 };
@@ -129,7 +123,7 @@ namespace Footprints
 
 		// NPCs and creatures (see Creatures.h) within this distance of the player. No spacing rule or per-actor
 		// memory: each step just prints and puffs, which is plenty for the background.
-		constexpr float kNpcRange = 4096.0f;  // game units (~58 m)
+		constexpr float kNpcRange = 2048.0f;  // game units (~29 m): about where a print stops being noticeable
 		constexpr int   kLowerFoot = 2;       // a creature step that doesn't say which foot: the lower one
 
 		// Main thread only.
@@ -187,7 +181,7 @@ namespace Footprints
 			return cell && !cell->IsInteriorCell();
 		}
 
-		// Diagnostic only: landscape material under the foot (safe; exteriors only).
+		// For the menu's status line only: landscape material under the foot (exteriors only).
 		RE::MATERIAL_ID LandMaterialAt(RE::Actor* a_actor, const RE::NiPoint3& a_pos)
 		{
 			const auto tes = RE::TES::GetSingleton();
@@ -253,7 +247,6 @@ namespace Footprints
 			if (const auto& lastPrint = g_lastPrintPos[a_foot]) {
 				const float d = HorizontalDistance(*lastPrint, pos);
 				if (d < Settings::minSpacing) {
-					++g_spaced;
 					logger::debug("  [{}] {:.1f} units from last print (< {:.0f}), spaced out", footName, d, Settings::minSpacing.load());
 					return;
 				}
@@ -263,12 +256,9 @@ namespace Footprints
 			if (played) {
 				++g_placed;
 				g_lastPrintPos[a_foot] = pos;
-			} else {
-				++g_skipped;
 			}
-			logger::debug("  [{}] {} footprint: land material {} -> {}{}", footName, CurrentKind(player) == kFootwear ? "footwear" : "barefoot",
-				RE::MaterialIDToString(land), played ? "placed" : "not placed (hard ground)",
-				std::this_thread::get_id() == g_mainThread ? "" : "  [NOT MAIN THREAD]");
+			logger::debug("  [{}] {} footprint: land material {} -> {}", footName, CurrentKind(player) == kFootwear ? "footwear" : "barefoot",
+				RE::MaterialIDToString(land), played ? "placed" : "not placed (hard ground)");
 		}
 
 		// An NPC's or creature's step: print and puff, if it's still loaded by the time this main-thread task runs.
@@ -389,8 +379,7 @@ namespace Footprints
 					return RE::BSEventNotifyControl::kContinue;
 				}
 
-				++g_steps;
-				const double           now = NowSeconds();
+				const double now = NowSeconds();
 				if (ContainsNoCase(tag, "JumpDown")) {  // landing from a jump or fall
 					if (now - g_lastLandingTime.load() > 0.3) {
 						g_lastLandingTime = now;
@@ -404,7 +393,7 @@ namespace Footprints
 					return RE::BSEventNotifyControl::kContinue;
 				}
 
-				auto&        last = g_lastStepTime[*foot];
+				auto& last = g_lastStepTime[*foot];
 				if (now - last.load() < Settings::minStepInterval) {
 					logger::debug("Step '{}' throttled", tag);
 					return RE::BSEventNotifyControl::kContinue;
@@ -601,11 +590,6 @@ namespace Footprints
 		}
 	}
 
-	void RecordMainThread()
-	{
-		g_mainThread = std::this_thread::get_id();
-	}
-
 	void Install()
 	{
 		if (!CreateTextureSets() || !CreateImpacts()) {
@@ -627,6 +611,6 @@ namespace Footprints
 
 	Stats GetStats()
 	{
-		return { g_steps.load(), g_placed.load(), g_skipped.load(), g_spaced.load(), g_lastMaterial.load(), g_ground.load(), g_npcPlaced.load() };
+		return { g_placed.load(), g_npcPlaced.load(), g_lastMaterial.load(), g_ground.load() };
 	}
 }

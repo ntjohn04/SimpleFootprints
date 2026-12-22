@@ -5,7 +5,8 @@
 // Footstep puffs on snow and ash. A stripped vanilla ground-dust effect (tools/make_puff.py) is played like vanilla
 // arrow dust: a particle-only impact at the foot, so the engine's own ground check under the foot decides the surface
 // and objects such as bridges, trees and rocks (wood or stone material) get none. Which puff (walk, run, sprint)
-// follows the player's real speed, blended between the speeds learned for each state.
+// follows the player's real speed, blended between the speeds learned for each state; creatures use their own
+// walk/run/sprint flags.
 namespace Particles
 {
 	inline constexpr int kMaxAlive = 20;     // player puffs alive at once

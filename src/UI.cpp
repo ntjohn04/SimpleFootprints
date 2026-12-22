@@ -75,7 +75,7 @@ namespace UI
 
 			ImGui::SeparatorText("NPCs and creatures");
 			Checkbox("NPC & creature footprints", Settings::npcFootprints);
-			ImGui::SetItemTooltip("Footprints and puffs for nearby people and animals (within about 58 m),\nusing the same surface and puff settings as yours.");
+			ImGui::SetItemTooltip("Footprints and puffs for nearby people and animals (within about 30 m),\nusing the same surface and puff settings as yours.");
 
 			ImGui::SeparatorText("Status");
 			const auto stats = Footprints::GetStats();

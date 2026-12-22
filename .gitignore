@@ -7,3 +7,5 @@ __pycache__/
 .venv/
 ref/
 data/Meshes/
+# Generated previews (tools/make_*prints.py)
+textures_src/preview*.png
