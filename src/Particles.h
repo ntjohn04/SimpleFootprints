@@ -32,6 +32,7 @@ namespace Particles
 
 	inline std::atomic<bool> enabled{ true };      // lab: puffs on steps
 	inline std::atomic<bool> roundRobin{ true };   // cycle through several copies of each surface's model
+	inline std::atomic<bool> applyEdits{ true };   // debug: write the profile into the model before each puff
 	inline constexpr int     kMaxAlive = 8;
 
 	void Load();  // from SimpleFootprints_Particles.ini
@@ -41,6 +42,15 @@ namespace Particles
 	void OnStep(RE::Actor* a_actor, const RE::NiPoint3& a_foot, RE::MATERIAL_ID a_material);
 	// Debug button: one puff under the right foot using a_surface's profile.
 	void PuffNow(Settings::Surface a_surface);
+
+	// Debug controls (scale 2, never edited): narrows down why lab puffs don't show.
+	enum class Control
+	{
+		Vanilla,      // Effects\ImpactEffects\ImpactArrowWood.nif from the game
+		VanillaCopy,  // the same file, unchanged, at SimpleFootprints\vanilla_copy.nif
+		StrippedRaw,  // our stripped model at SimpleFootprints\puff_raw.nif
+	};
+	void PuffControl(Control a_control);
 
 	struct Stats
 	{

@@ -101,6 +101,11 @@ namespace UI
 					Particles::roundRobin = rr;
 				}
 				ImGui::SetItemTooltip("Off = every puff uses one model file (tests the one-at-a-time issue).");
+				bool edits = Particles::applyEdits;
+				if (ImGui::Checkbox("Apply lab edits", &edits)) {
+					Particles::applyEdits = edits;
+				}
+				ImGui::SetItemTooltip("Off = puffs use the model exactly as loaded (sliders ignored). Debug.");
 
 				static bool followGround = true;
 				static int  surfaceIndex = 0;
@@ -166,6 +171,21 @@ namespace UI
 					Particles::PuffNow(static_cast<Settings::Surface>(surfaceIndex));
 				}
 				ImGui::SetItemTooltip("Plays this surface's puff under your right foot when the menu closes.");
+				ImGui::TextUnformatted("Controls (unedited, scale 2):");
+				if (ImGui::Button("Vanilla")) {
+					Particles::PuffControl(Particles::Control::Vanilla);
+				}
+				ImGui::SetItemTooltip("The game's own ImpactArrowWood effect.");
+				ImGui::SameLine();
+				if (ImGui::Button("Vanilla copy")) {
+					Particles::PuffControl(Particles::Control::VanillaCopy);
+				}
+				ImGui::SetItemTooltip("The same vanilla file, unchanged, loaded from this mod's folder.");
+				ImGui::SameLine();
+				if (ImGui::Button("Stripped")) {
+					Particles::PuffControl(Particles::Control::StrippedRaw);
+				}
+				ImGui::SetItemTooltip("Our dust-only model, never touched by the sliders.");
 				ImGui::SameLine();
 				if (ImGui::Button("Reset surface")) {
 					p = Particles::DefaultProfile(static_cast<Settings::Surface>(surfaceIndex));

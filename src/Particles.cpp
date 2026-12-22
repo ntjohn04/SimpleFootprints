@@ -145,7 +145,8 @@ namespace Particles
 		struct Pending
 		{
 			RE::NiPointer<RE::BSTempEffectParticle> effect;
-			float                                   expectedSpeed;
+			float                                   expectedSpeed;  // < 0: control puff, nothing to compare
+			std::string                             label;
 		};
 		std::vector<Pending> g_pending;
 
@@ -162,14 +163,21 @@ namespace Particles
 					if (effect->age < effect->lifetime) {
 						return false;  // still cloning: look again next time
 					}
-					g_lastCheck = "clone never appeared (model did not load?)";
+					g_lastCheck = std::format("{}: clone never appeared", a_pending.label);
+					logger::debug("  puff check: {} (initialized {}, clone task {}, age {:.2f}/{:.2f}, model '{}')", g_lastCheck,
+						effect->initialized, effect->cloneTask ? "pending" : "none", effect->age, effect->lifetime,
+						effect->modelName ? effect->modelName : "<null>");
+					return true;
+				}
+				if (a_pending.expectedSpeed < 0.0f) {
+					g_lastCheck = std::format("{}: clone appeared", a_pending.label);
 					logger::debug("  puff check: {}", g_lastCheck);
 					return true;
 				}
 				std::string result = "clone has no emitter";
 				ForEachParticleSystem(effect->particleObject.get(), [&](RE::NiParticleSystem* a_system) {
 					if (const auto emitter = FindEmitter(a_system)) {
-						result = std::format("clone speed {:.1f} (set {:.1f}){}", emitter->speed, a_pending.expectedSpeed,
+						result = std::format("{}: clone speed {:.1f} (set {:.1f}){}", a_pending.label, emitter->speed, a_pending.expectedSpeed,
 							std::abs(emitter->speed - a_pending.expectedSpeed) < 0.01f ? " - edits reach the puffs" : " - MISMATCH");
 					}
 				});
@@ -177,6 +185,26 @@ namespace Particles
 				logger::debug("  puff check: {}", result);
 				return true;
 			});
+		}
+
+		// a_path must live for the whole session: the engine keeps the pointer and loads the model later.
+		void Place(RE::Actor* a_actor, const RE::NiPoint3& a_foot, const std::string& a_path, float a_lifetime, float a_scale,
+			float a_expectedSpeed, const std::string& a_label)
+		{
+			const auto cell = a_actor->GetParentCell();
+			if (!cell) {
+				return;
+			}
+			const auto          pos = GroundBelow(a_actor, a_foot);
+			const RE::NiMatrix3 upright{};
+			const auto          effect = cell->PlaceParticleEffect(a_lifetime, a_path.c_str(), upright, pos, a_scale, 0, nullptr);
+			if (effect) {
+				g_live.emplace_back(effect);
+				if (g_pending.size() < 16) {
+					g_pending.push_back({ RE::NiPointer<RE::BSTempEffectParticle>(effect), a_expectedSpeed, a_label });
+				}
+			}
+			logger::debug("  puff {} '{}' -> {}, {} alive", a_label, a_path, effect ? "spawned" : "FAILED", g_live.size());
 		}
 
 		void Spawn(RE::Actor* a_actor, const RE::NiPoint3& a_foot, Surface a_surface, const char* a_reason)
@@ -203,20 +231,12 @@ namespace Particles
 			const float heading = a_actor->GetAngleZ();
 			std::uniform_real_distribution<float> jitter(-profile.yawJitter, profile.yawJitter);
 			const float behind = std::atan2(-std::cos(heading), -std::sin(heading)) + Rad(jitter(g_rng));
-			Apply(root, profile, behind);
-
-			const auto&         path = ModelPath(a_surface, copy);
-			const auto          pos = GroundBelow(a_actor, a_foot);
-			const RE::NiMatrix3 upright{};
-			const float         lifetime = profile.life + profile.lifeVariation + 0.5f;
-			const auto          effect = cell->PlaceParticleEffect(lifetime, path.c_str(), upright, pos, 1.0f, 0, nullptr);
-			if (effect) {
-				g_live.emplace_back(effect);
-				if (g_pending.size() < 16) {
-					g_pending.push_back({ RE::NiPointer<RE::BSTempEffectParticle>(effect), profile.speed });
-				}
+			if (applyEdits) {
+				Apply(root, profile, behind);
 			}
-			logger::debug("  puff {} '{}' ({}) -> {}, {} alive", SurfaceName(a_surface), path, a_reason, effect ? "spawned" : "FAILED", g_live.size());
+
+			Place(a_actor, a_foot, ModelPath(a_surface, copy), profile.life + profile.lifeVariation + 0.5f, 1.0f, profile.speed,
+				std::format("{} {}", SurfaceName(a_surface), a_reason));
 		}
 
 		// ---- persistence ------------------------------------------------------------------------------------
@@ -356,19 +376,44 @@ namespace Particles
 		Spawn(a_actor, a_foot, *surface, "step");
 	}
 
+	namespace
+	{
+		template <class F>
+		void AtRightFoot(F a_func)
+		{
+			SKSE::GetTaskInterface()->AddUITask([a_func] {
+				const auto player = RE::PlayerCharacter::GetSingleton();
+				if (!player || !player->Get3D(false)) {
+					return;
+				}
+				RE::NiPoint3 foot = player->GetPosition();
+				static const RE::BSFixedString kRightFoot{ "NPC R Foot [Rft ]"sv };
+				if (const auto node = player->Get3D(false)->GetObjectByName(kRightFoot)) {
+					foot = node->world.translate;
+				}
+				a_func(player, foot);
+			});
+		}
+	}
+
 	void PuffNow(Settings::Surface a_surface)
 	{
-		SKSE::GetTaskInterface()->AddUITask([a_surface] {
-			const auto player = RE::PlayerCharacter::GetSingleton();
-			if (!player || !player->Get3D(false)) {
-				return;
-			}
-			RE::NiPoint3 foot = player->GetPosition();
-			static const RE::BSFixedString kRightFoot{ "NPC R Foot [Rft ]"sv };
-			if (const auto node = player->Get3D(false)->GetObjectByName(kRightFoot)) {
-				foot = node->world.translate;
-			}
-			Spawn(player, foot, a_surface, "button");
+		AtRightFoot([a_surface](RE::Actor* a_player, const RE::NiPoint3& a_foot) { Spawn(a_player, a_foot, a_surface, "button"); });
+	}
+
+	void PuffControl(Control a_control)
+	{
+		// Paths stay alive for the session (see Place). The raw and copied models are never edited.
+		static const std::array<std::string, 3> kPaths{
+			"Effects\\ImpactEffects\\ImpactArrowWood.nif",  // vanilla effect, from the game's archive
+			"SimpleFootprints\\vanilla_copy.nif",             // the same file, unchanged, in our folder
+			"SimpleFootprints\\puff_raw.nif",                 // our stripped model, never edited
+		};
+		static const std::array<std::string, 3> kLabels{ "control vanilla", "control vanilla copy", "control stripped raw" };
+		const auto i = static_cast<std::size_t>(a_control);
+		AtRightFoot([i](RE::Actor* a_player, const RE::NiPoint3& a_foot) {
+			CheckClones();
+			Place(a_player, a_foot, kPaths[i], 3.0f, 2.0f, -1.0f, kLabels[i]);
 		});
 	}
 

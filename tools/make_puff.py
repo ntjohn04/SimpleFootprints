@@ -77,7 +77,10 @@ def main():
     for surface in SURFACES:
         for n in range(COPIES):
             (OUT / f"puff_{surface}_{n}.nif").write_bytes(puff)
-    print(f"wrote {len(SURFACES) * COPIES} puff models to {OUT.relative_to(ROOT)}")
+    # Debug controls for the lab (never edited by the plugin): the stripped model and the untouched vanilla file.
+    (OUT / "puff_raw.nif").write_bytes(puff)
+    (OUT / "vanilla_copy.nif").write_bytes(VANILLA.read_bytes())
+    print(f"wrote {len(SURFACES) * COPIES} puff models + 2 controls to {OUT.relative_to(ROOT)}")
 
 
 if __name__ == "__main__":
