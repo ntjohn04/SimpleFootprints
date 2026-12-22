@@ -1,30 +1,51 @@
 #pragma once
 
-// Particle lab (temporary): discovers the particle models vanilla impacts use on soft ground and lets the
-// player try them under their feet at any scale, to pick the footstep particles.
+#include "Settings.h"
+
+// Footstep puffs (lab stage). A stripped vanilla ground-dust effect (tools/make_puff.py) is spawned at the foot on
+// each step. Every look setting lives in a per-surface Profile that is written into the cached model the engine
+// clones each puff from, so changes apply to the next puff without restarting the game.
 namespace Particles
 {
-	struct Candidate
+	struct Profile
 	{
-		std::string                  model;      // relative to Data\Meshes\, as impacts store it
-		std::vector<RE::MATERIAL_ID> materials;  // soft materials vanilla uses it for
-		std::uint32_t                uses{ 0 };  // how many vanilla impact-set entries use it
-		std::string                  label;      // for the menu
+		bool  enabled{ true };
+		int   count{ 3 };              // puffs per step (1-6)
+		float speed{ 9.0f };           // units/s
+		float speedVariation{ 4.0f };
+		float upAngle{ 45.0f };        // degrees above the ground: 0 = skims along the ground, 90 = straight up
+		float upVariation{ 15.0f };
+		float spread{ 40.0f };         // degrees either side of straight behind
+		float size{ 16.0f };           // initial radius
+		float sizeVariation{ 3.0f };
+		float life{ 2.5f };            // seconds
+		float lifeVariation{ 0.3f };
+		float hold{ 0.0f };            // fraction of life at full opacity before fading out (0 = fade from the start)
+		float color[3]{ 0.45f, 0.42f, 0.39f };
+		float opacity{ 0.8f };
+		float yawJitter{ 15.0f };      // random degrees added to "behind" per puff
 	};
 
-	// Call at kDataLoaded: scans every vanilla impact data set and logs the candidates.
-	void Discover();
-	const std::vector<Candidate>& Candidates();
+	// Profiles indexed by Settings::Surface. Main thread only (menu and step handler).
+	std::array<Profile, Settings::kSurfaceCount>& Profiles();
+	Profile DefaultProfile(Settings::Surface a_surface);
 
-	// Lab state (menu only, not saved).
-	inline std::atomic<int>   selected{ -1 };
-	inline std::atomic<float> scale{ 0.5f };
-	inline std::atomic<float> lifetime{ 2.0f };
-	inline std::atomic<bool>  everyStep{ false };
+	inline std::atomic<bool> enabled{ true };      // lab: puffs on steps
+	inline std::atomic<bool> roundRobin{ true };   // cycle through several copies of each surface's model
+	inline constexpr int     kMaxAlive = 8;
 
-	// Main thread: called for every player footstep with the foot bone position and landscape material.
-	void OnStep(RE::Actor* a_actor, const RE::NiPoint3& a_foot, RE::MATERIAL_ID a_landMaterial);
+	void Load();  // from SimpleFootprints_Particles.ini
+	void Save();
 
-	// Debug button: plays the selected candidate under the player's right foot.
-	void PlaySelectedUnderPlayer();
+	// Main thread: a footstep at a_foot (foot bone) on landscape material a_material.
+	void OnStep(RE::Actor* a_actor, const RE::NiPoint3& a_foot, RE::MATERIAL_ID a_material);
+	// Debug button: one puff under the right foot using a_surface's profile.
+	void PuffNow(Settings::Surface a_surface);
+
+	struct Stats
+	{
+		int         alive{ 0 };
+		std::string lastCheck;  // what the most recent puff's clone actually got
+	};
+	Stats GetStats();
 }

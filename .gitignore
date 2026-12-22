@@ -5,3 +5,5 @@ dist/
 out/
 __pycache__/
 .venv/
+ref/
+data/Meshes/

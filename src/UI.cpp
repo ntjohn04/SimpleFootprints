@@ -89,46 +89,90 @@ namespace UI
 			ImGui::TextDisabled("Landscape under player: %.*s (%s)", static_cast<int>(material.size()), material.data(),
 				Footprints::Classify(stats.lastMaterial) ? "soft" : "hard / none");
 
-			ImGui::SeparatorText("Particle lab (temporary)");
+			ImGui::SeparatorText("Puff lab (temporary)");
 			{
-				static bool matchGround = true;
-				ImGui::Checkbox("Only candidates for current ground", &matchGround);
-				const auto& candidates = Particles::Candidates();
-				const int   current = Particles::selected;
-				const char* preview = current >= 0 && current < static_cast<int>(candidates.size()) ? candidates[current].label.c_str() : "(none)";
-				ImGui::SetNextItemWidth(-1.0f);
-				if (ImGui::BeginCombo("##particle", preview)) {
-					for (int i = 0; i < static_cast<int>(candidates.size()); ++i) {
-						const auto& c = candidates[i];
-						if (matchGround && std::ranges::find(c.materials, stats.lastMaterial) == c.materials.end()) {
-							continue;
-						}
-						if (ImGui::Selectable(c.label.c_str(), i == current)) {
-							Particles::selected = i;
+				bool on = Particles::enabled;
+				if (ImGui::Checkbox("Puffs on steps", &on)) {
+					Particles::enabled = on;
+				}
+				ImGui::SameLine();
+				bool rr = Particles::roundRobin;
+				if (ImGui::Checkbox("Use 4 model copies", &rr)) {
+					Particles::roundRobin = rr;
+				}
+				ImGui::SetItemTooltip("Off = every puff uses one model file (tests the one-at-a-time issue).");
+
+				static bool followGround = true;
+				static int  surfaceIndex = 0;
+				if (followGround) {
+					if (const auto ground = Footprints::Classify(stats.lastMaterial)) {
+						surfaceIndex = static_cast<int>(*ground);
+					}
+				}
+				ImGui::SetNextItemWidth(140.0f);
+				if (ImGui::BeginCombo("Editing", Settings::kSurfaceInfo[surfaceIndex].label)) {
+					for (int i = 0; i < static_cast<int>(Settings::kSurfaceCount); ++i) {
+						if (ImGui::Selectable(Settings::kSurfaceInfo[i].label, i == surfaceIndex)) {
+							surfaceIndex = i;
+							followGround = false;
 						}
 					}
 					ImGui::EndCombo();
 				}
-				ImGui::TextDisabled("%zu candidates found (see log for the full list)", candidates.size());
-
-				float scale = Particles::scale;
-				if (ImGui::SliderFloat("Scale", &scale, 0.05f, 2.0f, "%.2f")) {
-					Particles::scale = scale;
-				}
-				float lifetime = Particles::lifetime;
-				if (ImGui::SliderFloat("Lifetime", &lifetime, 0.2f, 6.0f, "%.1f s")) {
-					Particles::lifetime = lifetime;
-				}
-				if (ImGui::Button("Play under my foot")) {
-					Particles::PlaySelectedUnderPlayer();
-				}
-				ImGui::SetItemTooltip("Plays when the menu closes.");
 				ImGui::SameLine();
-				bool every = Particles::everyStep;
-				if (ImGui::Checkbox("Play on every step", &every)) {
-					Particles::everyStep = every;
+				ImGui::Checkbox("Follow ground", &followGround);
+
+				auto& p = Particles::Profiles()[surfaceIndex];
+				bool  changed = false;
+				bool  released = false;
+				const auto track = [&](bool a_edit) {
+					changed |= a_edit;
+					released |= ImGui::IsItemDeactivatedAfterEdit();
+				};
+				track(ImGui::Checkbox("Puffs on this surface", &p.enabled));
+				track(ImGui::SliderInt("Count", &p.count, 1, 6));
+				ImGui::SetItemTooltip("Puffs per step.");
+				track(ImGui::SliderFloat("Speed", &p.speed, 0.0f, 60.0f, "%.1f"));
+				track(ImGui::SliderFloat("Speed variation", &p.speedVariation, 0.0f, 30.0f, "%.1f"));
+				track(ImGui::SliderFloat("Up angle", &p.upAngle, 0.0f, 90.0f, "%.0f deg"));
+				ImGui::SetItemTooltip("0 = skims along the ground, 90 = straight up.");
+				track(ImGui::SliderFloat("Up variation", &p.upVariation, 0.0f, 45.0f, "%.0f deg"));
+				track(ImGui::SliderFloat("Spread", &p.spread, 0.0f, 180.0f, "%.0f deg"));
+				ImGui::SetItemTooltip("Degrees either side of straight behind you. 180 = all around.");
+				track(ImGui::SliderFloat("Yaw jitter", &p.yawJitter, 0.0f, 60.0f, "%.0f deg"));
+				ImGui::SetItemTooltip("Random turn of the whole puff per step.");
+				track(ImGui::SliderFloat("Size", &p.size, 2.0f, 40.0f, "%.1f"));
+				track(ImGui::SliderFloat("Size variation", &p.sizeVariation, 0.0f, 15.0f, "%.1f"));
+				track(ImGui::SliderFloat("Life", &p.life, 0.2f, 4.0f, "%.2f s"));
+				track(ImGui::SliderFloat("Life variation", &p.lifeVariation, 0.0f, 1.5f, "%.2f s"));
+				track(ImGui::SliderFloat("Hold", &p.hold, 0.0f, 0.9f, "%.2f"));
+				ImGui::SetItemTooltip("Part of the life spent fully visible before fading out.\n0 = starts fading immediately.");
+				track(ImGui::ColorEdit3("Color", p.color));
+				track(ImGui::SliderFloat("Opacity", &p.opacity, 0.05f, 1.0f, "%.2f"));
+
+				if (ImGui::Button("Puff now")) {
+					Particles::PuffNow(static_cast<Settings::Surface>(surfaceIndex));
 				}
-				ImGui::SetItemTooltip("Walk around with the selected particle (any ground).");
+				ImGui::SetItemTooltip("Plays this surface's puff under your right foot when the menu closes.");
+				ImGui::SameLine();
+				if (ImGui::Button("Reset surface")) {
+					p = Particles::DefaultProfile(static_cast<Settings::Surface>(surfaceIndex));
+					released = true;
+				}
+				ImGui::SameLine();
+				if (ImGui::Button("Copy to all surfaces")) {
+					for (auto& other : Particles::Profiles()) {
+						other = p;
+					}
+					released = true;
+				}
+				// Checkboxes, colour edits and buttons save immediately; sliders save when released.
+				if (released || (changed && !ImGui::IsAnyItemActive())) {
+					Particles::Save();
+				}
+
+				const auto puffs = Particles::GetStats();
+				ImGui::TextDisabled("Puffs alive: %d / %d   Last puff: %s", puffs.alive, Particles::kMaxAlive, puffs.lastCheck.c_str());
 			}
 
 			ImGui::Separator();

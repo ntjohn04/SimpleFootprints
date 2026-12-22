@@ -2,15 +2,115 @@
 
 #include "Footprints.h"
 
-#include <map>
+#include <fstream>
+#include <numbers>
+#include <random>
 
 namespace Particles
 {
 	namespace
 	{
-		std::vector<Candidate> g_candidates;
+		using Surface = Settings::Surface;
 
-		// Ground point below the foot: landscape height in exteriors, otherwise a typical ankle height below.
+		constexpr int   kCopies = 4;                // puff_<surface>_<0..3>.nif, see tools/make_puff.py
+		constexpr float kEmitDuration = 1.0f / 15;  // the vanilla emitter is switched on for this long per puff
+		constexpr auto  kIniPath = "Data/SKSE/Plugins/SimpleFootprints_Particles.ini";
+
+		std::array<Profile, Settings::kSurfaceCount>                                   g_profiles{};
+		std::array<std::array<RE::NiPointer<RE::NiNode>, kCopies>, Settings::kSurfaceCount> g_templates{};
+		std::array<int, Settings::kSurfaceCount>                                       g_nextCopy{};
+		std::vector<RE::NiPointer<RE::BSTempEffectParticle>>                           g_live;
+		std::string                                                                    g_lastCheck = "no puff yet";
+		std::mt19937                                                                   g_rng{ std::random_device{}() };
+
+		float Rad(float a_degrees) { return a_degrees * std::numbers::pi_v<float> / 180.0f; }
+
+		std::string SurfaceName(Surface a_surface)
+		{
+			std::string name = Settings::kSurfaceInfo[static_cast<std::size_t>(a_surface)].label;
+			std::ranges::transform(name, name.begin(), [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+			return name;
+		}
+
+		std::string ModelPath(Surface a_surface, int a_copy)
+		{
+			return std::format("SimpleFootprints\\puff_{}_{}.nif", SurfaceName(a_surface), a_copy);
+		}
+
+		RE::NiNode* Template(Surface a_surface, int a_copy)
+		{
+			auto& slot = g_templates[static_cast<std::size_t>(a_surface)][a_copy];
+			if (!slot) {
+				const auto path = ModelPath(a_surface, a_copy);
+				RE::BSModelDB::DBTraits::ArgsType args{};
+				const auto result = RE::BSModelDB::Demand(path.c_str(), slot, args);
+				logger::info("Loaded puff template '{}' -> {} (error code {})", path, slot ? "ok" : "FAILED", static_cast<int>(result));
+			}
+			return slot.get();
+		}
+
+		template <class F>
+		void ForEachParticleSystem(RE::NiAVObject* a_object, F&& a_func)
+		{
+			if (!a_object) {
+				return;
+			}
+			if (const auto system = netimmerse_cast<RE::NiParticleSystem*>(a_object)) {
+				a_func(system);
+			}
+			if (const auto node = a_object->AsNode()) {
+				for (const auto& child : node->GetChildren()) {
+					ForEachParticleSystem(child.get(), a_func);
+				}
+			}
+		}
+
+		RE::NiPSysEmitter* FindEmitter(RE::NiParticleSystem* a_system)
+		{
+			for (const auto& modifier : a_system->GetParticleSystemRuntimeData().modifierList) {
+				if (const auto emitter = netimmerse_cast<RE::NiPSysEmitter*>(modifier.get())) {
+					return emitter;
+				}
+			}
+			return nullptr;
+		}
+
+		// Writes a profile (and this puff's direction) into a model.
+		void Apply(RE::NiAVObject* a_root, const Profile& a_profile, float a_planarAngle)
+		{
+			ForEachParticleSystem(a_root, [&](RE::NiParticleSystem* a_system) {
+				for (const auto& modifier : a_system->GetParticleSystemRuntimeData().modifierList) {
+					if (const auto emitter = netimmerse_cast<RE::NiPSysEmitter*>(modifier.get())) {
+						emitter->speed = a_profile.speed;
+						emitter->speedVariation = a_profile.speedVariation;
+						emitter->declination = Rad(90.0f - a_profile.upAngle);  // measured from straight up
+						emitter->declinationVariation = Rad(a_profile.upVariation);
+						emitter->planarAngle = a_planarAngle;
+						emitter->planarAngleVariation = Rad(a_profile.spread);
+						emitter->initialRadius = a_profile.size;
+						emitter->radiusVariation = a_profile.sizeVariation;
+						emitter->lifeSpan = a_profile.life;
+						emitter->lifeSpanVariation = a_profile.lifeVariation;
+					} else if (const auto colors = netimmerse_cast<RE::BSPSysSimpleColorModifier*>(modifier.get())) {
+						const auto& c = a_profile.color;
+						colors->colors[0] = { c[0], c[1], c[2], 0.0f };
+						colors->colors[1] = { c[0], c[1], c[2], a_profile.opacity };
+						colors->colors[2] = { std::min(c[0] * 1.08f, 1.0f), std::min(c[1] * 1.08f, 1.0f), std::min(c[2] * 1.08f, 1.0f), 0.0f };
+						// Fields in file order: fade in, fade out, color1 end, color2 start, color2 end, color3 start.
+						colors->color2EndPercent = std::clamp(a_profile.hold, 0.0f, 0.95f);  // colour 2 held until here
+						colors->color2StartPercent = 1.0f;                                    // fully colour 3 (transparent) at death
+					}
+				}
+				for (auto controller = a_system->GetControllers(); controller; controller = controller->next.get()) {
+					if (const auto emitterCtlr = netimmerse_cast<RE::NiPSysEmitterCtlr*>(controller)) {
+						if (const auto birthRate = netimmerse_cast<RE::NiFloatInterpolator*>(emitterCtlr->interpolator.get())) {
+							birthRate->floatValue = (static_cast<float>(a_profile.count) + 0.5f) / kEmitDuration;
+						}
+					}
+				}
+			});
+		}
+
 		RE::NiPoint3 GroundBelow(RE::Actor* a_actor, const RE::NiPoint3& a_foot)
 		{
 			RE::NiPoint3 pos = a_foot;
@@ -25,87 +125,214 @@ namespace Particles
 			return pos;
 		}
 
-		void Spawn(RE::Actor* a_actor, const RE::NiPoint3& a_foot, const char* a_reason)
+		int PruneAndCountAlive()
 		{
-			const int index = selected;
-			const auto cell = a_actor->GetParentCell();
-			if (!cell || index < 0 || index >= static_cast<int>(g_candidates.size())) {
+			std::erase_if(g_live, [](const RE::NiPointer<RE::BSTempEffectParticle>& e) { return !e || e->age >= e->lifetime; });
+			return static_cast<int>(g_live.size());
+		}
+
+		// Reads back what the spawned clone actually got, once the engine has finished cloning it.
+		void CheckClone(RE::NiPointer<RE::BSTempEffectParticle> a_effect, float a_expectedSpeed, int a_framesLeft)
+		{
+			if (!a_effect) {
 				return;
 			}
-			const auto&   candidate = g_candidates[index];
-			const auto    pos = GroundBelow(a_actor, a_foot);
-			RE::NiMatrix3 upright{};  // identity: effect's own up axis stays up
-			const auto    effect = cell->PlaceParticleEffect(lifetime, candidate.model.c_str(), upright, pos, scale, 0, nullptr);
-			logger::debug("  particle #{} '{}' scale {:.2f} lifetime {:.1f}s ({}) -> {}", index, candidate.model, scale.load(),
-				lifetime.load(), a_reason, effect ? "spawned" : "FAILED");
+			if (!a_effect->particleObject) {
+				if (a_framesLeft > 0) {
+					SKSE::GetTaskInterface()->AddUITask([a_effect, a_expectedSpeed, a_framesLeft] { CheckClone(a_effect, a_expectedSpeed, a_framesLeft - 1); });
+				} else {
+					g_lastCheck = "clone never appeared";
+				}
+				return;
+			}
+			std::string result = "clone has no emitter";
+			ForEachParticleSystem(a_effect->particleObject.get(), [&](RE::NiParticleSystem* a_system) {
+				if (const auto emitter = FindEmitter(a_system)) {
+					result = std::format("clone speed {:.1f} (set {:.1f}){}", emitter->speed, a_expectedSpeed,
+						std::abs(emitter->speed - a_expectedSpeed) < 0.01f ? " - edits reach the puffs" : " - MISMATCH");
+				}
+			});
+			g_lastCheck = result;
+			logger::debug("  puff check: {}", result);
+		}
+
+		void Spawn(RE::Actor* a_actor, const RE::NiPoint3& a_foot, Surface a_surface, const char* a_reason)
+		{
+			const auto cell = a_actor->GetParentCell();
+			if (!cell) {
+				return;
+			}
+			const auto& profile = g_profiles[static_cast<std::size_t>(a_surface)];
+			if (PruneAndCountAlive() >= kMaxAlive) {
+				logger::debug("  puff skipped: {} already alive", kMaxAlive);
+				return;
+			}
+
+			const auto index = static_cast<std::size_t>(a_surface);
+			const int  copy = roundRobin ? g_nextCopy[index]++ % kCopies : 0;
+			const auto root = Template(a_surface, copy);
+			if (!root) {
+				return;
+			}
+
+			// Straight behind the actor, plus a little random yaw.
+			const float heading = a_actor->GetAngleZ();
+			std::uniform_real_distribution<float> jitter(-profile.yawJitter, profile.yawJitter);
+			const float behind = std::atan2(-std::cos(heading), -std::sin(heading)) + Rad(jitter(g_rng));
+			Apply(root, profile, behind);
+
+			const auto          path = ModelPath(a_surface, copy);
+			const auto          pos = GroundBelow(a_actor, a_foot);
+			const RE::NiMatrix3 upright{};
+			const float         lifetime = profile.life + profile.lifeVariation + 0.5f;
+			const auto          effect = cell->PlaceParticleEffect(lifetime, path.c_str(), upright, pos, 1.0f, 0, nullptr);
+			if (effect) {
+				g_live.emplace_back(effect);
+				CheckClone(RE::NiPointer<RE::BSTempEffectParticle>(effect), profile.speed, 60);
+			}
+			logger::debug("  puff {} '{}' ({}) -> {}, {} alive", SurfaceName(a_surface), path, a_reason, effect ? "spawned" : "FAILED", g_live.size());
+		}
+
+		// ---- persistence ------------------------------------------------------------------------------------
+
+		void WriteProfile(std::ofstream& a_out, const char* a_section, const Profile& p)
+		{
+			a_out << "[" << a_section << "]\n"
+				  << "bEnabled = " << (p.enabled ? 1 : 0) << "\n"
+				  << "iCount = " << p.count << "\n"
+				  << "fSpeed = " << p.speed << "\nfSpeedVariation = " << p.speedVariation << "\n"
+				  << "fUpAngle = " << p.upAngle << "\nfUpVariation = " << p.upVariation << "\n"
+				  << "fSpread = " << p.spread << "\n"
+				  << "fSize = " << p.size << "\nfSizeVariation = " << p.sizeVariation << "\n"
+				  << "fLife = " << p.life << "\nfLifeVariation = " << p.lifeVariation << "\n"
+				  << "fHold = " << p.hold << "\n"
+				  << "fRed = " << p.color[0] << "\nfGreen = " << p.color[1] << "\nfBlue = " << p.color[2] << "\n"
+				  << "fOpacity = " << p.opacity << "\n"
+				  << "fYawJitter = " << p.yawJitter << "\n\n";
+		}
+
+		void ReadValue(Profile& p, const std::string& a_key, const std::string& a_value)
+		{
+			const float v = std::stof(a_value);
+			if (a_key == "bEnabled") p.enabled = v != 0.0f;
+			else if (a_key == "iCount") p.count = std::clamp(static_cast<int>(v), 1, 6);
+			else if (a_key == "fSpeed") p.speed = v;
+			else if (a_key == "fSpeedVariation") p.speedVariation = v;
+			else if (a_key == "fUpAngle") p.upAngle = v;
+			else if (a_key == "fUpVariation") p.upVariation = v;
+			else if (a_key == "fSpread") p.spread = v;
+			else if (a_key == "fSize") p.size = v;
+			else if (a_key == "fSizeVariation") p.sizeVariation = v;
+			else if (a_key == "fLife") p.life = v;
+			else if (a_key == "fLifeVariation") p.lifeVariation = v;
+			else if (a_key == "fHold") p.hold = v;
+			else if (a_key == "fRed") p.color[0] = v;
+			else if (a_key == "fGreen") p.color[1] = v;
+			else if (a_key == "fBlue") p.color[2] = v;
+			else if (a_key == "fOpacity") p.opacity = v;
+			else if (a_key == "fYawJitter") p.yawJitter = v;
 		}
 	}
 
-	void Discover()
+	Profile DefaultProfile(Settings::Surface a_surface)
 	{
-		const auto dh = RE::TESDataHandler::GetSingleton();
-		if (!dh) {
+		Profile p;
+		switch (a_surface) {
+		case Surface::Snow:  // kicked up behind into the air
+			p = { true, 3, 10.0f, 4.0f, 50.0f, 15.0f, 35.0f, 14.0f, 3.0f, 2.0f, 0.3f, 0.10f, { 0.86f, 0.89f, 0.93f }, 0.55f, 15.0f };
+			break;
+		case Surface::Ash:
+			p = { true, 3, 10.0f, 4.0f, 50.0f, 15.0f, 35.0f, 14.0f, 3.0f, 2.4f, 0.3f, 0.10f, { 0.38f, 0.36f, 0.35f }, 0.60f, 15.0f };
+			break;
+		case Surface::Dirt:  // small, quick, low puff that stays on the ground
+			p = { true, 2, 14.0f, 5.0f, 8.0f, 6.0f, 50.0f, 10.0f, 2.0f, 1.0f, 0.2f, 0.0f, { 0.42f, 0.37f, 0.31f }, 0.60f, 15.0f };
+			break;
+		case Surface::Gravel:
+			p = { true, 2, 14.0f, 5.0f, 8.0f, 6.0f, 50.0f, 10.0f, 2.0f, 1.0f, 0.2f, 0.0f, { 0.45f, 0.43f, 0.40f }, 0.55f, 15.0f };
+			break;
+		case Surface::Grass:
+			p = { true, 1, 12.0f, 4.0f, 8.0f, 6.0f, 50.0f, 9.0f, 2.0f, 0.9f, 0.2f, 0.0f, { 0.40f, 0.36f, 0.30f }, 0.35f, 15.0f };
+			break;
+		case Surface::Sand:
+			p = { true, 3, 12.0f, 4.0f, 25.0f, 12.0f, 40.0f, 12.0f, 2.0f, 1.4f, 0.2f, 0.05f, { 0.70f, 0.63f, 0.50f }, 0.55f, 15.0f };
+			break;
+		case Surface::Mud:  // wet: no dust by default
+			p = { false, 1, 8.0f, 3.0f, 10.0f, 5.0f, 40.0f, 8.0f, 2.0f, 0.8f, 0.2f, 0.0f, { 0.30f, 0.26f, 0.22f }, 0.45f, 15.0f };
+			break;
+		default:
+			break;
+		}
+		return p;
+	}
+
+	std::array<Profile, Settings::kSurfaceCount>& Profiles()
+	{
+		return g_profiles;
+	}
+
+	void Load()
+	{
+		for (std::size_t i = 0; i < Settings::kSurfaceCount; ++i) {
+			g_profiles[i] = DefaultProfile(static_cast<Surface>(i));
+		}
+		std::ifstream in(kIniPath);
+		if (!in) {
 			return;
 		}
-
-		std::map<std::string, Candidate> byModel;
-		std::size_t                      sets = 0;
-		for (const auto set : dh->GetFormArray<RE::BGSImpactDataSet>()) {
-			if (!set) {
+		Profile*    current = nullptr;
+		std::string line;
+		while (std::getline(in, line)) {
+			std::erase_if(line, [](char c) { return c == ' ' || c == '\t' || c == '\r'; });
+			if (line.empty() || line[0] == ';') {
 				continue;
 			}
-			++sets;
-			for (const auto& [type, impact] : set->impactMap) {
-				if (!type || !impact || !Footprints::Classify(type->materialID)) {
-					continue;
+			if (line.front() == '[' && line.back() == ']') {
+				current = nullptr;
+				for (std::size_t i = 0; i < Settings::kSurfaceCount; ++i) {
+					if (line.substr(1, line.size() - 2) == Settings::kSurfaceInfo[i].label) {
+						current = &g_profiles[i];
+					}
 				}
-				const std::string model = impact->model.c_str();
-				if (model.empty()) {
-					continue;
-				}
-				auto& candidate = byModel[model];
-				candidate.model = model;
-				++candidate.uses;
-				if (std::ranges::find(candidate.materials, type->materialID) == candidate.materials.end()) {
-					candidate.materials.push_back(type->materialID);
+				continue;
+			}
+			const auto eq = line.find('=');
+			if (current && eq != std::string::npos) {
+				try {
+					ReadValue(*current, line.substr(0, eq), line.substr(eq + 1));
+				} catch (...) {
 				}
 			}
 		}
+		logger::info("Loaded puff profiles from {}", kIniPath);
+	}
 
-		g_candidates.clear();
-		for (auto& [model, candidate] : byModel) {
-			g_candidates.push_back(std::move(candidate));
+	void Save()
+	{
+		std::ofstream out(kIniPath, std::ios::trunc);
+		if (!out) {
+			return;
 		}
-		std::ranges::sort(g_candidates, [](const Candidate& a, const Candidate& b) { return a.uses > b.uses; });
-
-		logger::info("Particle discovery: {} impact data sets scanned, {} particle models used on soft ground", sets, g_candidates.size());
-		for (std::size_t i = 0; i < g_candidates.size(); ++i) {
-			auto& c = g_candidates[i];
-			std::string materials;
-			for (const auto m : c.materials) {
-				materials += materials.empty() ? "" : ", ";
-				materials += RE::MaterialIDToString(m);
-			}
-			c.label = std::format("#{} {} [{}]", i, c.model, materials);
-			logger::info("  #{:<3} uses {:<3} [{}] {}", i, c.uses, materials, c.model);
+		out << "; Footstep puff profiles per surface (written by the in-game particle lab).\n\n";
+		for (std::size_t i = 0; i < Settings::kSurfaceCount; ++i) {
+			WriteProfile(out, Settings::kSurfaceInfo[i].label, g_profiles[i]);
 		}
 	}
 
-	const std::vector<Candidate>& Candidates()
+	void OnStep(RE::Actor* a_actor, const RE::NiPoint3& a_foot, RE::MATERIAL_ID a_material)
 	{
-		return g_candidates;
-	}
-
-	void OnStep(RE::Actor* a_actor, const RE::NiPoint3& a_foot, RE::MATERIAL_ID)
-	{
-		if (everyStep) {
-			Spawn(a_actor, a_foot, "step");
+		if (!enabled) {
+			return;
 		}
+		const auto surface = Footprints::Classify(a_material);
+		if (!surface || !Settings::IsOn(*surface) || !g_profiles[static_cast<std::size_t>(*surface)].enabled) {
+			return;
+		}
+		Spawn(a_actor, a_foot, *surface, "step");
 	}
 
-	void PlaySelectedUnderPlayer()
+	void PuffNow(Settings::Surface a_surface)
 	{
-		SKSE::GetTaskInterface()->AddUITask([] {
+		SKSE::GetTaskInterface()->AddUITask([a_surface] {
 			const auto player = RE::PlayerCharacter::GetSingleton();
 			if (!player || !player->Get3D(false)) {
 				return;
@@ -115,7 +342,12 @@ namespace Particles
 			if (const auto node = player->Get3D(false)->GetObjectByName(kRightFoot)) {
 				foot = node->world.translate;
 			}
-			Spawn(player, foot, "button");
+			Spawn(player, foot, a_surface, "button");
 		});
+	}
+
+	Stats GetStats()
+	{
+		return { PruneAndCountAlive(), g_lastCheck };
 	}
 }
