@@ -147,7 +147,19 @@ namespace UI
 				track(ImGui::SliderFloat("Life variation", &p.lifeVariation, 0.0f, 1.5f, "%.2f s"));
 				track(ImGui::SliderFloat("Hold", &p.hold, 0.0f, 0.9f, "%.2f"));
 				ImGui::SetItemTooltip("Part of the life spent fully visible before fading out.\n0 = starts fading immediately.");
-				track(ImGui::ColorEdit3("Color", p.color));
+				{
+					// The framework's ColorEdit3 wrapper passes col[3] by value instead of the
+					// pointer and crashes; ColorEdit4 is wrapped correctly. Alpha is hidden
+					// because opacity has its own slider.
+					float rgba[4]{ p.color[0], p.color[1], p.color[2], 1.0f };
+					const bool changed = ImGui::ColorEdit4("Color", rgba, ImGuiColorEditFlags_NoAlpha);
+					if (changed) {
+						p.color[0] = rgba[0];
+						p.color[1] = rgba[1];
+						p.color[2] = rgba[2];
+					}
+					track(changed);
+				}
 				track(ImGui::SliderFloat("Opacity", &p.opacity, 0.05f, 1.0f, "%.2f"));
 
 				if (ImGui::Button("Puff now")) {

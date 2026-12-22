@@ -2,7 +2,7 @@ cmake_minimum_required(VERSION 3.25)
 
 project(
 	SimpleFootprints
-	VERSION 0.11.0
+	VERSION 0.11.1
 	LANGUAGES CXX
 )
 
