@@ -237,6 +237,8 @@ namespace UI
 				}
 				range("Opacity", p.opacity.min, p.opacity.max, 0.05f, 1.0f, "%.2f");
 				ImGui::SetItemTooltip("Picked per step.");
+				track(ImGui::SliderFloat("Lighting", &p.lighting, 0.0f, 1.0f, "%.2f"));
+				ImGui::SetItemTooltip("How much sun, moon and ambient light tint the puff, like the game's blowing snow and fog.\n1 = fully lit (darker and bluer at night), 0 = unlit (same brightness day and night).");
 
 				if (ImGui::Button("Puff now")) {
 					Particles::PuffNow(static_cast<Settings::Surface>(surfaceIndex));

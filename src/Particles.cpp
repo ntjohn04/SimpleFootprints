@@ -113,6 +113,16 @@ namespace Particles
 				std::min(c[0] * 1.08f, 1.0f), std::min(c[1] * 1.08f, 1.0f), std::min(c[2] * 1.08f, 1.0f), 0.0f,
 			});
 			Put(bytes, PuffLayout::kBirthRate, { (static_cast<float>(a_count) + 0.5f) / kEmitDuration });
+
+			// Scene lighting, as vanilla outdoor ambient effects (blowing snow, fog, ash) have it: Effect Lighting
+			// (flags2 bit 30) and External Emittance (flags1 bit 29), scaled by the lighting influence byte.
+			std::uint32_t flags[2];
+			std::memcpy(flags, bytes.data() + PuffLayout::kShaderFlags, sizeof(flags));
+			const bool lit = p.lighting > 0.0f;
+			flags[0] = lit ? (flags[0] | (1u << 29)) : (flags[0] & ~(1u << 29));
+			flags[1] = lit ? (flags[1] | (1u << 30)) : (flags[1] & ~(1u << 30));
+			std::memcpy(bytes.data() + PuffLayout::kShaderFlags, flags, sizeof(flags));
+			bytes[PuffLayout::kLightingInfluence] = static_cast<char>(static_cast<std::uint8_t>(std::lround(std::clamp(p.lighting, 0.0f, 1.0f) * 255.0f)));
 			return bytes;
 		}
 
@@ -365,6 +375,7 @@ namespace Particles
 			a_out << "fHold = " << p.hold << "\n"
 				  << "fRed = " << p.color[0] << "\nfGreen = " << p.color[1] << "\nfBlue = " << p.color[2] << "\n";
 			range("Opacity", p.opacity);
+			a_out << "fLighting = " << p.lighting << "\n";
 			a_out << "fYawJitter = " << p.yawJitter << "\n\n";
 		}
 
@@ -408,6 +419,7 @@ namespace Particles
 			if (const auto v = get("fGreen")) p.color[1] = *v;
 			if (const auto v = get("fBlue")) p.color[2] = *v;
 			if (const auto v = get("fYawJitter")) p.yawJitter = *v;
+			if (const auto v = get("fLighting")) p.lighting = std::clamp(*v, 0.0f, 1.0f);
 		}
 
 		void ReadLab(const std::map<std::string, float>& a_values)
@@ -423,22 +435,22 @@ namespace Particles
 
 	Profile DefaultProfile(Settings::Surface a_surface)
 	{
-		// enabled, count min/max, speed, up angle, spread, size, life, hold, colour, opacity, yaw jitter
+		// enabled, count min/max, speed, up angle, spread, size, life, hold, colour, opacity, lighting, yaw jitter
 		switch (a_surface) {
 		case Surface::Snow:  // kicked up behind into the air (tuned in game)
-			return { true, 6, 6, { 30.0f, 90.0f }, { 10.0f, 10.0f }, 145.0f, { 40.0f, 120.0f }, { 1.0f, 3.0f }, 0.10f, { 0.858f, 0.919f, 1.0f }, { 0.45f, 0.45f }, 15.0f };
+			return { true, 6, 6, { 30.0f, 90.0f }, { 10.0f, 10.0f }, 145.0f, { 40.0f, 120.0f }, { 1.0f, 3.0f }, 0.10f, { 0.858f, 0.919f, 1.0f }, { 0.45f, 0.45f }, 1.0f, 15.0f };
 		case Surface::Ash:
-			return { true, 3, 3, { 6.0f, 14.0f }, { 35.0f, 65.0f }, 35.0f, { 11.0f, 17.0f }, { 2.1f, 2.7f }, 0.10f, { 0.38f, 0.36f, 0.35f }, { 0.60f, 0.60f }, 15.0f };
+			return { true, 3, 3, { 6.0f, 14.0f }, { 35.0f, 65.0f }, 35.0f, { 11.0f, 17.0f }, { 2.1f, 2.7f }, 0.10f, { 0.38f, 0.36f, 0.35f }, { 0.60f, 0.60f }, 1.0f, 15.0f };
 		case Surface::Dirt:  // small, quick, low puff that stays on the ground
-			return { true, 2, 2, { 9.0f, 19.0f }, { 2.0f, 14.0f }, 50.0f, { 8.0f, 12.0f }, { 0.8f, 1.2f }, 0.0f, { 0.42f, 0.37f, 0.31f }, { 0.60f, 0.60f }, 15.0f };
+			return { true, 2, 2, { 9.0f, 19.0f }, { 2.0f, 14.0f }, 50.0f, { 8.0f, 12.0f }, { 0.8f, 1.2f }, 0.0f, { 0.42f, 0.37f, 0.31f }, { 0.60f, 0.60f }, 1.0f, 15.0f };
 		case Surface::Gravel:
-			return { true, 2, 2, { 9.0f, 19.0f }, { 2.0f, 14.0f }, 50.0f, { 8.0f, 12.0f }, { 0.8f, 1.2f }, 0.0f, { 0.45f, 0.43f, 0.40f }, { 0.55f, 0.55f }, 15.0f };
+			return { true, 2, 2, { 9.0f, 19.0f }, { 2.0f, 14.0f }, 50.0f, { 8.0f, 12.0f }, { 0.8f, 1.2f }, 0.0f, { 0.45f, 0.43f, 0.40f }, { 0.55f, 0.55f }, 1.0f, 15.0f };
 		case Surface::Grass:
-			return { true, 1, 1, { 8.0f, 16.0f }, { 2.0f, 14.0f }, 50.0f, { 7.0f, 11.0f }, { 0.7f, 1.1f }, 0.0f, { 0.40f, 0.36f, 0.30f }, { 0.35f, 0.35f }, 15.0f };
+			return { true, 1, 1, { 8.0f, 16.0f }, { 2.0f, 14.0f }, 50.0f, { 7.0f, 11.0f }, { 0.7f, 1.1f }, 0.0f, { 0.40f, 0.36f, 0.30f }, { 0.35f, 0.35f }, 1.0f, 15.0f };
 		case Surface::Sand:
-			return { true, 3, 3, { 8.0f, 16.0f }, { 13.0f, 37.0f }, 40.0f, { 10.0f, 14.0f }, { 1.2f, 1.6f }, 0.05f, { 0.70f, 0.63f, 0.50f }, { 0.55f, 0.55f }, 15.0f };
+			return { true, 3, 3, { 8.0f, 16.0f }, { 13.0f, 37.0f }, 40.0f, { 10.0f, 14.0f }, { 1.2f, 1.6f }, 0.05f, { 0.70f, 0.63f, 0.50f }, { 0.55f, 0.55f }, 1.0f, 15.0f };
 		case Surface::Mud:  // wet: no dust by default
-			return { false, 1, 1, { 5.0f, 11.0f }, { 5.0f, 15.0f }, 40.0f, { 6.0f, 10.0f }, { 0.6f, 1.0f }, 0.0f, { 0.30f, 0.26f, 0.22f }, { 0.45f, 0.45f }, 15.0f };
+			return { false, 1, 1, { 5.0f, 11.0f }, { 5.0f, 15.0f }, 40.0f, { 6.0f, 10.0f }, { 0.6f, 1.0f }, 0.0f, { 0.30f, 0.26f, 0.22f }, { 0.45f, 0.45f }, 1.0f, 15.0f };
 		default:
 			return {};
 		}

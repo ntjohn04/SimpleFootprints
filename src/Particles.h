@@ -32,6 +32,7 @@ namespace Particles
 		float hold{ 0.0f };                  // fraction of life at full opacity before fading out (0 = fade from the start)
 		float color[3]{ 0.45f, 0.42f, 0.39f };
 		Range opacity{ 0.8f, 0.8f };
+		float lighting{ 1.0f };              // how much scene light (sun, moon, ambient) tints the puff: 0 = unlit
 		float yawJitter{ 15.0f };            // random degrees added to "behind" per puff
 
 		bool operator==(const Profile&) const = default;
@@ -53,7 +54,7 @@ namespace Particles
 	inline std::atomic<int>    orientation{ 0 };     // impact: 0 surface normal, 1 projectile vector, 2 reflected
 	inline std::atomic<float>  backTilt{ 0.5f };     // impact: how far the pick ray leans towards "behind"
 	inline std::atomic<float> aimOffset{ 0.0f };  // lab: degrees added to "behind", in case the engine's rotation differs
-	inline constexpr int     kMaxAlive = 8;
+	inline constexpr int     kMaxAlive = 20;  // player puffs alive at once (each profile is written as this many copies)
 
 	void Load();  // from SimpleFootprints_Particles.ini
 	void Save();

@@ -23,7 +23,7 @@ VANILLA = ROOT / "ref" / "vanilla" / "impactarrowwood.nif"
 OUT = ROOT / "data" / "Meshes" / "SimpleFootprints"
 DEFAULT_DATA = Path(r"C:\Program Files (x86)\Steam\steamapps\common\Skyrim Special Edition\Data")
 KEEP = "GroundDust02-Emitter"
-LAB_SLOTS = 128  # the game only loads model files that existed at launch, so the lab rewrites these in place
+LAB_SLOTS = 256  # the game only loads model files that existed at launch, so the lab rewrites these in place
 
 
 def ensure_vanilla(data_dir):
@@ -77,10 +77,22 @@ def field_offsets(puff):
     emitter = first("NiPSysCylinderEmitter") + modifier_fields
     colors = first("BSPSysSimpleColorModifier") + modifier_fields
     rate = first("NiFloatInterpolator")
+    # BSEffectShaderProperty: name, extra data refs, controller, flags1, flags2, uv offset/scale, texture, then
+    # texture clamp mode and lighting influence bytes.
+    shader = first("BSEffectShaderProperty")
+    o = shader + 4
+    o += 4 + 4 * struct.unpack_from("<I", puff, o)[0] + 4
+    shader_flags = o
+    o += 8 + 16
+    o += 4 + struct.unpack_from("<I", puff, o)[0]
+    lighting_influence = o + 1
+    flags1, flags2 = struct.unpack_from("<II", puff, shader_flags)
+    assert (flags1, flags2) == (0xC0000000, 0x00000020), "unexpected shader flags: layout changed?"
     speed, = struct.unpack_from("<f", puff, emitter)
     birth, = struct.unpack_from("<f", puff, rate)
     assert abs(speed - 9.0) < 1e-4 and abs(birth - 60.0) < 1e-4, "unexpected vanilla values: layout changed?"
-    return {"kEmitter": emitter, "kColorModifier": colors, "kBirthRate": rate, "kFileSize": len(puff), "kLabSlots": LAB_SLOTS}
+    return {"kEmitter": emitter, "kColorModifier": colors, "kBirthRate": rate, "kShaderFlags": shader_flags, "kLightingInfluence": lighting_influence,
+            "kFileSize": len(puff), "kLabSlots": LAB_SLOTS}
 
 
 def write_layout(offsets):
@@ -89,6 +101,8 @@ def write_layout(offsets):
         "kEmitter": "NiPSysEmitter: speed, speedVar, declination, declVar, planarAngle, planarVar, color[4], radius, radiusVar, life, lifeVar",
         "kColorModifier": "BSPSysSimpleColorModifier: fadeIn, fadeOut, color1End, color2Start, color2End, color3Start, colors[3][4]",
         "kBirthRate": "NiFloatInterpolator value of the emitter controller (particles per second while active, 1/15 s)",
+        "kShaderFlags": "BSEffectShaderProperty flags1, flags2 (u32 each; vanilla C0000000, 00000020)",
+        "kLightingInfluence": "BSEffectShaderProperty lighting influence (u8, 0-255)",
         "kFileSize": "size of puff_raw.nif",
         "kLabSlots": "lab/slot_###.nif files shipped for the lab to rewrite",
     }
