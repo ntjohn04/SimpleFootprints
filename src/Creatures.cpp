@@ -64,7 +64,10 @@ namespace Creatures
 					break;
 				}
 			}
-			const auto editorID = Lower(a_race->GetFormEditorID() ? a_race->GetFormEditorID() : "");
+			// The race's own stored editor ID, not the virtual GetFormEditorID(): other plugins hook that, and this runs
+			// on an animation thread.
+			const std::string_view rawEditorID = a_race->formEditorID.empty() ? ""sv : std::string_view(a_race->formEditorID.c_str());
+			const auto             editorID = Lower(rawEditorID);
 			if (editorID.find("skeleton") != std::string::npos || editorID.find("soulcairnkeeper") != std::string::npos) {
 				found = nullptr;  // skeleton enemies share the draugr skeleton: no fleshy prints for bare bones
 			}
@@ -79,7 +82,7 @@ namespace Creatures
 			if (!found && npcKeyword && a_race->HasKeyword(npcKeyword)) {
 				found = &kHuman;  // a humanoid race on its own skeleton: assume human bone names (skipped if missing)
 			}
-			logger::info("Race {:08X} '{}' ({}): {}", a_race->GetFormID(), a_race->GetFormEditorID(), path,
+			logger::info("Race {:08X} '{}' ({}): {}", a_race->GetFormID(), rawEditorID, path,
 				found ? found->skeleton : "no prints");
 			return found;
 		}
