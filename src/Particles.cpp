@@ -1,14 +1,10 @@
 #include "Particles.h"
 
 #include "Footprints.h"
-#include "PuffLayout.h"
 
-#include <cstring>
 #include <chrono>
-#include <filesystem>
-#include <mutex>
+#include <cstring>
 #include <fstream>
-#include <map>
 #include <numbers>
 #include <random>
 
@@ -16,73 +12,84 @@ namespace Particles
 {
 	namespace
 	{
-		using Surface = Settings::Surface;
-
-		constexpr float kEmitDuration = 1.0f / 15;  // the vanilla emitter is switched on for this long per puff
-		constexpr auto  kIniPath = "Data/SKSE/Plugins/SimpleFootprints_Particles.ini";
-		constexpr auto  kRawModel = "Data/Meshes/SimpleFootprints/puff_raw.nif";
-		constexpr auto  kLabFolder = "Data/Meshes/SimpleFootprints/lab";
-
-		// Loading a puff model ourselves (BSModelDB::Demand) stops the engine spawning it, so loaded models are never
-		// touched. Instead each profile is written into its own copy of puff_raw.nif under a new name (the engine
-		// caches models by name, so a new name always loads fresh) and the engine spawns that copy.
-		// The engine runs only one puff per model file at a time (a second spawn of a file whose puff is still
-		// alive never initializes), so every profile is written as kMaxAlive identical copies used in turn.
-		struct LabModel
-		{
-			std::optional<Profile>                       writtenFrom;  // the profile the current files were written from
-			std::array<const std::string*, kMaxAlive>    paths{};
-			std::size_t                                  next{ 0 };
-		};
-
-		std::array<Profile, Settings::kSurfaceCount>         g_profiles{};
-		std::array<LabModel, Settings::kSurfaceCount>        g_models{};
-		std::vector<char>                                    g_raw;
-		bool                                                 g_rawLoaded = false;
 		using Clock = std::chrono::steady_clock;
-		struct Live
+
+		constexpr int   kStateCount = static_cast<int>(std::size(PuffData::kStates));
+		constexpr int   kSurfaceCount = static_cast<int>(Settings::kPuffSurfaceCount);
+		constexpr int   kWalk = 0, kRun = 1, kSprint = 2;
+		constexpr float kEmitDuration = 1.0f / 15.0f;  // the vanilla emitter is switched on for this long per puff
+		constexpr float kPickLength = 96.0f;           // game units below the foot bone to search for ground
+		constexpr auto  kRawModel = "Data/Meshes/SimpleFootprints/puff_raw.nif";
+
+		// One snow and one ash impact (particles only), and a set mapping snow and ash materials to them.
+		std::array<RE::BGSImpactData*, kSurfaceCount> g_impacts{};
+		RE::BGSImpactDataSet*                         g_set{ nullptr };
+
+		int                               g_generation = 0;  // file set in use (main thread)
+		std::array<int, kStateCount>      g_nextCopy{};
+		std::vector<Clock::time_point>    g_live;            // expiry of each puff alive (main thread)
+		std::atomic<int>                  g_alive{ 0 };
+		std::atomic<bool>                 g_lookQueued{ false };
+		std::atomic<float>                g_lastSpeed{ 0.0f };
+		std::atomic<int>                  g_lastState{ -1 };
+		std::array<std::atomic<float>, 3> g_stateSpeeds{};   // learned from the actor's own walk/run/sprint flags
+		std::mt19937                      g_rng{ std::random_device{}() };
+
+		// ---- model files ------------------------------------------------------------------------------------------
+		// The engine runs one puff per model file at a time, only finds files that existed when it started, and caches
+		// loaded models. So every surface and state has kCopies files, in kGenerations sets: the plugin rewrites a
+		// spare set (never new names) when the colour changes. The engine keeps the path pointers we pass.
+
+		const std::string& ModelPath(int a_generation, int a_surface, int a_state, int a_copy)
 		{
-			RE::NiPointer<RE::BSTempEffectParticle> effect;
-			Clock::time_point                       expires;  // own clock: the cap must not depend on the engine ageing it
-			std::string                             label;
-			bool                                    checked{ false };
+			static const auto paths = [] {
+				std::vector<std::string> all;
+				for (int g = 0; g < PuffData::kGenerations; ++g) {
+					for (const auto& surface : PuffData::kSurfaces) {
+						for (const auto& state : PuffData::kStates) {
+							for (int c = 0; c < PuffData::kCopies; ++c) {
+								all.push_back(std::format("SimpleFootprints\\puffs\\g{}\\{}_{}_{:02}.nif", g, surface.name, state.name, c));
+							}
+						}
+					}
+				}
+				return all;
+			}();
+			return paths[((a_generation * kSurfaceCount + a_surface) * kStateCount + a_state) * PuffData::kCopies + a_copy];
+		}
+
+		std::string FilePath(const std::string& a_modelPath) { return "Data/Meshes/" + a_modelPath; }
+
+		const std::vector<char>& Raw()
+		{
+			static const auto raw = [] {
+				std::ifstream     in(kRawModel, std::ios::binary);
+				std::vector<char> bytes{ std::istreambuf_iterator<char>(in), {} };
+				if (bytes.size() != PuffData::kFileSize) {
+					logger::error("Puff model '{}' is {} bytes, expected {}", kRawModel, bytes.size(), PuffData::kFileSize);
+					bytes.clear();
+				}
+				return bytes;
+			}();
+			return raw;
+		}
+
+		struct Look
+		{
+			std::array<std::array<int, 3>, kSurfaceCount> color;
+			float                                         strength;
 		};
-		std::vector<Live> g_live;  // main thread only
-		std::atomic<int>  g_alive{ 0 };
-		std::mutex        g_lastCheckLock;
-		std::string       g_lastCheck = "no puff yet";
 
-		void SetLastCheck(std::string a_text)
+		Look CurrentLook()
 		{
-			logger::debug("  puff check: {}", a_text);
-			std::scoped_lock lock(g_lastCheckLock);
-			g_lastCheck = std::move(a_text);
-		}
-		std::mt19937                                         g_rng{ std::random_device{}() };
-
-		float Rad(float a_degrees) { return a_degrees * std::numbers::pi_v<float> / 180.0f; }
-
-		std::string SurfaceName(Surface a_surface)
-		{
-			std::string name = Settings::kSurfaceInfo[static_cast<std::size_t>(a_surface)].label;
-			std::ranges::transform(name, name.begin(), [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
-			return name;
-		}
-
-		bool LoadRaw()
-		{
-			if (g_rawLoaded) {
-				return !g_raw.empty();
+			Look look{};
+			for (int s = 0; s < kSurfaceCount; ++s) {
+				for (int c = 0; c < 3; ++c) {
+					look.color[s][c] = Settings::puffColor[s][c];
+				}
 			}
-			g_rawLoaded = true;
-			std::ifstream in(kRawModel, std::ios::binary);
-			g_raw.assign(std::istreambuf_iterator<char>(in), {});
-			if (g_raw.size() != PuffLayout::kFileSize) {
-				logger::error("Puff model '{}' is {} bytes, expected {}: rerun tools/make_puff.py", kRawModel, g_raw.size(), PuffLayout::kFileSize);
-				g_raw.clear();
-				return false;
-			}
-			return true;
+			look.strength = Settings::puffStrength;
+			return look;
 		}
 
 		void Put(std::vector<char>& a_bytes, std::size_t a_offset, std::initializer_list<float> a_values)
@@ -93,114 +100,167 @@ namespace Particles
 			}
 		}
 
-		// A copy of puff_raw.nif with a_profile written in, using a_count particles at a_opacity (picked per copy).
-		// The emitter's planar angle stays 0 (its local +X): the direction comes from how the puff is placed.
-		std::vector<char> Patched(const Profile& p, int a_count, float a_opacity)
+		// Mirrors tools/make_puff.py patch() operation by operation (float32), so default settings reproduce the
+		// shipped files exactly and nothing is written.
+		float Rad(float a_degrees) { return a_degrees * std::numbers::pi_v<float> / 180.0f; }
+		float Mid(const float (&a_range)[2]) { return 0.5f * (a_range[0] + a_range[1]); }
+		float Half(const float (&a_range)[2]) { return 0.5f * (a_range[1] - a_range[0]); }
+
+		std::vector<char> Patched(int a_surface, int a_state, int a_copy, const Look& a_look)
 		{
-			auto bytes = g_raw;
-			Put(bytes, PuffLayout::kEmitter, {
-				p.speed.Mid(), p.speed.Half(),
-				Rad(90.0f - p.upAngle.Mid()), Rad(p.upAngle.Half()),  // declination is measured from straight up
-				0.0f, Rad(p.spread),
-			});
-			Put(bytes, PuffLayout::kEmitter + 40, { p.size.Mid(), p.size.Half(), p.life.Mid(), p.life.Half() });
-			const auto& c = p.color;
-			// Colour 2 (full opacity) until "hold", then fading to colour 3 (transparent) at death.
-			Put(bytes, PuffLayout::kColorModifier + 8, { 0.0f, 0.0f, std::clamp(p.hold, 0.0f, 0.95f), 1.0f });
-			Put(bytes, PuffLayout::kColorModifier + 24, {
+			const auto& s = PuffData::kStates[a_state];
+			auto        bytes = Raw();
+			Put(bytes, PuffData::kEmitter, { Mid(s.speed), Half(s.speed), Rad(90.0f - Mid(s.up)), Rad(Half(s.up)), 0.0f, Rad(s.spread) });
+			Put(bytes, PuffData::kEmitter + 40, { Mid(s.size), Half(s.size), Mid(s.life), Half(s.life) });
+
+			// Count and opacity per copy: two fixed permutations spread them evenly over their ranges.
+			const float tc = static_cast<float>((a_copy * 7) % PuffData::kCopies) / static_cast<float>(PuffData::kCopies - 1);
+			const float to = static_cast<float>((a_copy * 13) % PuffData::kCopies) / static_cast<float>(PuffData::kCopies - 1);
+			const int   count = static_cast<int>(std::floor(static_cast<float>(s.count[0]) + tc * static_cast<float>(s.count[1] - s.count[0]) + 0.5f));
+			const float opacity = std::min((s.opacity[0] + to * (s.opacity[1] - s.opacity[0])) * a_look.strength, 1.0f);
+
+			float c[3];
+			for (int i = 0; i < 3; ++i) {
+				c[i] = static_cast<float>(a_look.color[a_surface][i]) / 255.0f;
+			}
+			// Colour 2 (full opacity) until kHold of the life, then fading to colour 3 (transparent) at death.
+			Put(bytes, PuffData::kColorModifier + 8, { 0.0f, 0.0f, PuffData::kHold, 1.0f });
+			Put(bytes, PuffData::kColorModifier + 24, {
 				c[0], c[1], c[2], 0.0f,
-				c[0], c[1], c[2], a_opacity,
+				c[0], c[1], c[2], opacity,
 				std::min(c[0] * 1.08f, 1.0f), std::min(c[1] * 1.08f, 1.0f), std::min(c[2] * 1.08f, 1.0f), 0.0f,
 			});
-			Put(bytes, PuffLayout::kBirthRate, { (static_cast<float>(a_count) + 0.5f) / kEmitDuration });
+			Put(bytes, PuffData::kBirthRate, { (static_cast<float>(count) + 0.5f) / kEmitDuration });
 
-			// Scene lighting, as vanilla outdoor ambient effects (blowing snow, fog, ash) have it: Effect Lighting
-			// (flags2 bit 30) and External Emittance (flags1 bit 29), scaled by the lighting influence byte.
+			// Lit like vanilla outdoor ambient effects (blowing snow, fog): Effect Lighting + External Emittance.
 			std::uint32_t flags[2];
-			std::memcpy(flags, bytes.data() + PuffLayout::kShaderFlags, sizeof(flags));
-			const bool lit = p.lighting > 0.0f;
-			flags[0] = lit ? (flags[0] | (1u << 29)) : (flags[0] & ~(1u << 29));
-			flags[1] = lit ? (flags[1] | (1u << 30)) : (flags[1] & ~(1u << 30));
-			std::memcpy(bytes.data() + PuffLayout::kShaderFlags, flags, sizeof(flags));
-			bytes[PuffLayout::kLightingInfluence] = static_cast<char>(static_cast<std::uint8_t>(std::lround(std::clamp(p.lighting, 0.0f, 1.0f) * 255.0f)));
+			std::memcpy(flags, bytes.data() + PuffData::kShaderFlags, sizeof(flags));
+			flags[0] |= 1u << 29;
+			flags[1] |= 1u << 30;
+			std::memcpy(bytes.data() + PuffData::kShaderFlags, flags, sizeof(flags));
+			bytes[PuffData::kLightingInfluence] = static_cast<char>(255);
 			return bytes;
 		}
 
-		// Count and opacity for each model copy: spread evenly over their ranges, in shuffled order.
-		std::vector<std::pair<int, float>> PerCopy(const Profile& p, std::size_t a_copies)
+		// Writes a_look into file set a_generation; files that already match are left alone. Returns files written.
+		int WriteGeneration(int a_generation, const Look& a_look)
 		{
-			std::vector<std::pair<int, float>> picks;
-			for (std::size_t i = 0; i < a_copies; ++i) {
-				const float t = a_copies > 1 ? static_cast<float>(i) / static_cast<float>(a_copies - 1) : 0.5f;
-				const int   count = static_cast<int>(std::lround(p.countMin + t * (p.countMax - p.countMin)));
-				picks.emplace_back(count, 0.0f);
+			if (Raw().empty()) {
+				return 0;
 			}
-			std::ranges::shuffle(picks, g_rng);
-			for (std::size_t i = 0; i < a_copies; ++i) {
-				const float t = a_copies > 1 ? static_cast<float>(i) / static_cast<float>(a_copies - 1) : 0.5f;
-				picks[i].second = p.opacity.min + t * (p.opacity.max - p.opacity.min);
-			}
-			std::ranges::shuffle(picks, g_rng);  // independent of the count order
-			return picks;
-		}
-
-		// The game only loads model files that existed when it started (files created later are never found), so the
-		// lab rewrites a fixed pool of shipped files in place, taking the next kMaxAlive of them for each profile
-		// change. Cycling through the whole pool keeps a reused file's old model long out of the engine's cache.
-		const std::string& SlotPath(std::size_t a_slot)
-		{
-			static const auto paths = [] {
-				std::array<std::string, PuffLayout::kLabSlots> all;
-				for (std::size_t i = 0; i < all.size(); ++i) {
-					all[i] = std::format("SimpleFootprints\\lab\\slot_{:03}.nif", i);
-				}
-				return all;
-			}();
-			return paths[a_slot];
-		}
-
-		// The next model copy for a_surface's current profile, written first if the profile changed.
-		const std::string* ModelFor(Surface a_surface)
-		{
-			static std::size_t nextSlot = 0;
-			auto&              model = g_models[static_cast<std::size_t>(a_surface)];
-			const auto&        profile = g_profiles[static_cast<std::size_t>(a_surface)];
-			if (!model.paths[0] || model.writtenFrom != profile) {
-				if (!LoadRaw()) {
-					return nullptr;
-				}
-				const auto picks = PerCopy(profile, model.paths.size());
-				for (std::size_t copy = 0; copy < model.paths.size(); ++copy) {
-					auto&             path = model.paths[copy];
-					const auto        bytes = Patched(profile, picks[copy].first, picks[copy].second);
-					const std::size_t slot = nextSlot++ % PuffLayout::kLabSlots;
-					const auto        file = std::format("{}/slot_{:03}.nif", kLabFolder, slot);
-					std::ofstream     out(file, std::ios::binary | std::ios::trunc);
-					out.write(bytes.data(), static_cast<std::streamsize>(bytes.size()));
-					if (!out) {
-						logger::error("Could not write puff model {}", file);
-						model.paths[0] = nullptr;
-						return nullptr;
+			int written = 0;
+			for (int s = 0; s < kSurfaceCount; ++s) {
+				for (int st = 0; st < kStateCount; ++st) {
+					for (int c = 0; c < PuffData::kCopies; ++c) {
+						const auto        bytes = Patched(s, st, c, a_look);
+						const auto        file = FilePath(ModelPath(a_generation, s, st, c));
+						std::ifstream     in(file, std::ios::binary);
+						std::vector<char> current{ std::istreambuf_iterator<char>(in), {} };
+						in.close();
+						if (current == bytes) {
+							continue;
+						}
+						std::ofstream out(file, std::ios::binary | std::ios::trunc);
+						out.write(bytes.data(), static_cast<std::streamsize>(bytes.size()));
+						if (!out) {
+							logger::error("Could not write puff model {}", file);
+							return written;
+						}
+						++written;
 					}
-					path = &SlotPath(slot);
 				}
-				model.writtenFrom = profile;
-				model.next = 0;
-				logger::debug("  wrote {} puff models for {} ({} .. {})", model.paths.size(), SurfaceName(a_surface), *model.paths.front(), *model.paths.back());
 			}
-			const auto path = model.paths[model.next];
-			model.next = (model.next + 1) % model.paths.size();
-			return path;
+			return written;
 		}
 
-		// ---- impact route: the engine's own way to show a particle model where a ray hits a surface (as arrow dust)
+		// ---- movement ---------------------------------------------------------------------------------------------
 
-		struct PuffImpact
+		float HorizontalSpeed(RE::Actor* a_actor)
 		{
-			RE::BGSImpactData*    impact{ nullptr };
-			RE::BGSImpactDataSet* set{ nullptr };  // every material -> impact (the surface is already known)
-		};
-		std::array<PuffImpact, Settings::kSurfaceCount> g_impacts{};
+			RE::NiPoint3 velocity;
+			a_actor->GetLinearVelocity(velocity);
+			return std::hypot(velocity.x, velocity.y);
+		}
+
+		// Walk, run or sprint for this step, or -1 for no puff (sneaking). The actor's own walk/run/sprint flag teaches
+		// the typical speed of each state; the puff itself follows the real speed between those, picking the faster
+		// state with a probability that rises with speed, so speeding up or slowing down blends over a few steps.
+		int PickState(RE::Actor* a_actor)
+		{
+			const auto state = a_actor->AsActorState();
+			if (!state || state->IsSneaking()) {
+				return -1;
+			}
+			const float speed = HorizontalSpeed(a_actor);
+			g_lastSpeed = speed;
+			const int flagged = state->IsSprinting() ? kSprint : (state->IsWalking() ? kWalk : kRun);
+			if (speed > 20.0f) {
+				auto& learned = g_stateSpeeds[flagged];
+				learned = learned * 0.85f + speed * 0.15f;
+			}
+			const float w = g_stateSpeeds[kWalk], r = g_stateSpeeds[kRun], s = g_stateSpeeds[kSprint];
+			if (!(w + 20.0f < r && r + 20.0f < s)) {
+				return flagged;  // speeds not told apart (yet): trust the flag
+			}
+			std::uniform_real_distribution<float> roll(0.0f, 1.0f);
+			if (speed <= w) {
+				return kWalk;
+			}
+			if (speed < r) {
+				return roll(g_rng) < (speed - w) / (r - w) ? kRun : kWalk;
+			}
+			if (speed < s) {
+				return roll(g_rng) < (speed - r) / (s - r) ? kSprint : kRun;
+			}
+			return kSprint;
+		}
+
+		// ---- playing ----------------------------------------------------------------------------------------------
+
+		int PruneAndCountAlive()
+		{
+			const auto now = Clock::now();
+			std::erase_if(g_live, [&](const Clock::time_point& a_expires) { return a_expires <= now; });
+			g_alive = static_cast<int>(g_live.size());
+			return g_alive;
+		}
+
+		bool Play(RE::Actor* a_actor, const char* a_footNode, int a_state)
+		{
+			if (!g_set || g_set->impactMap.empty() || PruneAndCountAlive() >= kMaxAlive) {
+				return false;
+			}
+			const int   copy = g_nextCopy[a_state]++ % PuffData::kCopies;
+			const float duration = PuffData::kStates[a_state].life[1] + 0.5f;
+			for (int s = 0; s < kSurfaceCount; ++s) {
+				g_impacts[s]->SetModel(ModelPath(g_generation, s, a_state, copy).c_str());
+				g_impacts[s]->data.effectDuration = duration;
+			}
+			// Straight down, leaning half a unit backwards (as tuned).
+			const float  heading = a_actor->GetAngleZ();
+			RE::NiPoint3 direction{ -0.5f * std::sin(heading), -0.5f * std::cos(heading), -1.0f };
+			direction.Unitize();
+			const auto impacts = RE::BGSImpactManager::GetSingleton();
+			const bool played = impacts && impacts->PlayImpactEffect(a_actor, g_set, a_footNode, direction, kPickLength, false, false);
+			if (played) {
+				g_live.push_back(Clock::now() + std::chrono::milliseconds(static_cast<int>(duration * 1000.0f)));
+				g_alive = static_cast<int>(g_live.size());
+			}
+			return played;
+		}
+
+		// The vanilla impact that plays ImpactArrowWood.nif: its placement settings are the base for ours.
+		RE::BGSImpactData* FindVanillaDustImpact()
+		{
+			for (const auto impact : RE::TESDataHandler::GetSingleton()->GetFormArray<RE::BGSImpactData>()) {
+				std::string model = impact && impact->GetModel() ? impact->GetModel() : "";
+				std::ranges::transform(model, model.begin(), [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+				if (model.find("impactarrowwood") != std::string::npos) {
+					return impact;
+				}
+			}
+			return nullptr;
+		}
 
 		template <class T>
 		T* NewForm()
@@ -209,40 +269,44 @@ namespace Particles
 			return factory ? factory->Create() : nullptr;
 		}
 
-		// The vanilla impact that plays ImpactArrowWood.nif: its placement settings are the base for ours.
-		RE::BGSImpactData* VanillaPuffImpact()
+		void FillSet()
 		{
-			static RE::BGSImpactData* found = [] {
-				for (const auto impact : RE::TESDataHandler::GetSingleton()->GetFormArray<RE::BGSImpactData>()) {
-					const auto model = impact ? impact->GetModel() : nullptr;
-					std::string lower = model ? model : "";
-					std::ranges::transform(lower, lower.begin(), [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
-					if (lower.find("impactarrowwood") != std::string::npos) {
-						logger::info("Puff impact based on vanilla impact {:08X} '{}'", impact->GetFormID(), model);
-						return impact;
-					}
+			if (!g_set) {
+				return;
+			}
+			g_set->impactMap.clear();
+			for (const auto type : RE::TESDataHandler::GetSingleton()->GetFormArray<RE::BGSMaterialType>()) {
+				const auto surface = type ? Footprints::Classify(type->materialID) : std::nullopt;
+				const int  index = surface == Settings::Surface::Snow ? 0 : (surface == Settings::Surface::Ash ? 1 : -1);
+				if (index >= 0 && Settings::puffOn[index]) {
+					g_set->impactMap.insert_or_assign(type, g_impacts[index]);
 				}
-				logger::error("No vanilla ImpactArrowWood impact found");
-				return static_cast<RE::BGSImpactData*>(nullptr);
-			}();
-			return found;
+			}
+			logger::info("Puff surfaces: {} material types mapped", g_set->impactMap.size());
 		}
+	}
 
-		PuffImpact* ImpactFor(Surface a_surface)
-		{
-			auto& entry = g_impacts[static_cast<std::size_t>(a_surface)];
-			if (entry.set) {
-				return &entry;
+	void Install()
+	{
+		g_stateSpeeds[kWalk] = 90.0f;  // starting guesses; replaced by what the player actually does
+		g_stateSpeeds[kRun] = 300.0f;
+		g_stateSpeeds[kSprint] = 450.0f;
+
+		const auto vanilla = FindVanillaDustImpact();
+		if (!vanilla) {
+			logger::error("No vanilla ImpactArrowWood impact found; puffs disabled");
+			return;
+		}
+		g_set = NewForm<RE::BGSImpactDataSet>();
+		for (auto& impact : g_impacts) {
+			impact = NewForm<RE::BGSImpactData>();
+			if (!impact || !g_set) {
+				logger::error("Could not create the puff impact forms; puffs disabled");
+				g_set = nullptr;
+				return;
 			}
-			const auto vanilla = VanillaPuffImpact();
-			entry.impact = vanilla ? NewForm<RE::BGSImpactData>() : nullptr;
-			entry.set = entry.impact ? NewForm<RE::BGSImpactDataSet>() : nullptr;
-			if (!entry.set) {
-				logger::error("Could not create the puff impact for {}", SurfaceName(a_surface));
-				return nullptr;
-			}
-			const auto impact = entry.impact;
 			impact->data = vanilla->data;
+			impact->data.orient = RE::BGSImpactData::ORIENTATION::kSurfaceNormal;
 			impact->data.soundLevel = RE::SOUND_LEVEL::kSilent;
 			impact->data.flags.set(RE::BGSImpactData::IMPACT_DATA_DATA::Flag::kNoDecalData);  // particles only
 			impact->dData = vanilla->dData;
@@ -251,312 +315,57 @@ namespace Particles
 			impact->sound1 = nullptr;
 			impact->sound2 = nullptr;
 			impact->hazard = nullptr;
-			for (const auto type : RE::TESDataHandler::GetSingleton()->GetFormArray<RE::BGSMaterialType>()) {
-				if (type) {
-					entry.set->impactMap.insert_or_assign(type, impact);
-				}
-			}
-			logger::info("Puff impact for {} ready (vanilla orientation {}, duration {:.2f}, {} materials)", SurfaceName(a_surface),
-				static_cast<int>(vanilla->data.orient.get()), vanilla->data.effectDuration, entry.set->impactMap.size());
-			return &entry;
 		}
+		FillSet();
 
-		RE::NiPoint3 GroundBelow(RE::Actor* a_actor, const RE::NiPoint3& a_foot)
-		{
-			RE::NiPoint3 pos = a_foot;
-			const auto   cell = a_actor->GetParentCell();
-			const auto   tes = RE::TES::GetSingleton();
-			float        z = 0.0f;
-			if (cell && !cell->IsInteriorCell() && tes && tes->GetLandHeight(a_foot, z) && std::abs(a_foot.z - z) < 60.0f) {
-				pos.z = z;
-			} else {
-				pos.z -= 8.0f;
-			}
-			return pos;
-		}
-
-		// Main thread. Reports whether each puff got its model, then drops expired puffs.
-		int PruneAndCountAlive()
-		{
-			const auto now = Clock::now();
-			std::erase_if(g_live, [&](Live& a_live) {
-				const auto& effect = a_live.effect;
-				if (!a_live.checked && effect && effect->particleObject) {
-					a_live.checked = true;
-					SetLastCheck(std::format("{}: shown (engine age {:.2f}s)", a_live.label, effect->age));
-				}
-				if (now < a_live.expires) {
-					return false;
-				}
-				if (!a_live.checked) {
-					SetLastCheck(std::format("{}: model never appeared (engine age {:.2f}s, initialized {})", a_live.label,
-						effect ? effect->age : -1.0f, effect && effect->initialized));
-				}
-				return true;
-			});
-			g_alive = static_cast<int>(g_live.size());
-			return g_alive;
-		}
-
-		void Spawn(RE::Actor* a_actor, const RE::NiPoint3& a_foot, const char* a_footNode, Surface a_surface, const char* a_reason)
-		{
-			const auto cell = a_actor->GetParentCell();
-			if (!cell) {
-				return;
-			}
-			if (PruneAndCountAlive() >= kMaxAlive) {
-				logger::debug("  puff skipped: {} already alive", kMaxAlive);
-				return;
-			}
-			const auto path = ModelFor(a_surface);
-			if (!path) {
-				return;
-			}
-			const auto& profile = g_profiles[static_cast<std::size_t>(a_surface)];
-			const float lifetime = profile.life.max + 0.5f;
-			const auto  label = std::format("{} {}", SurfaceName(a_surface), a_reason);
-			std::uniform_real_distribution<float> jitter(-profile.yawJitter, profile.yawJitter);
-			const float heading = a_actor->GetAngleZ() + Rad(aimOffset + jitter(g_rng));
-			RE::BSTempEffectParticle* effect = nullptr;
-			bool                      played = false;
-
-			if (method == Method::Impact) {
-				const auto entry = ImpactFor(a_surface);
-				if (!entry) {
-					return;
-				}
-				entry->impact->SetModel(path->c_str());
-				entry->impact->data.effectDuration = lifetime;
-				entry->impact->data.orient = static_cast<RE::BGSImpactData::ORIENTATION>(std::clamp(orientation.load(), 0, 2));
-				// Pick ray from the foot: straight down, tilted towards "behind" by backTilt (orients the puff when the
-				// impact follows the projectile vector).
-				const RE::NiPoint3 behind{ -std::sin(heading), -std::cos(heading), 0.0f };
-				RE::NiPoint3       direction = RE::NiPoint3{ 0.0f, 0.0f, -1.0f } + behind * backTilt.load();
-				direction.Unitize();
-				const auto impacts = RE::BGSImpactManager::GetSingleton();
-				played = impacts && impacts->PlayImpactEffect(a_actor, entry->set, a_footNode, direction, 96.0f, false, false);
-			} else {
-				// The emitter sprays around its local +X. With Z rotation r (as for a placed reference), local +X points
-				// along (cos r, -sin r); behind heading h is (-sin h, -cos h), which is r = h + 90 deg.
-				RE::NiMatrix3 rotation;
-				rotation.EulerAnglesToAxesZXY(0.0f, 0.0f, heading + Rad(90.0f));
-				effect = cell->PlaceParticleEffect(lifetime, path->c_str(), rotation, GroundBelow(a_actor, a_foot), 1.0f, 0, nullptr);
-				played = effect != nullptr;
-			}
-			if (played) {
-				const auto ms = std::chrono::milliseconds(static_cast<int>((lifetime + 0.5f) * 1000.0f));
-				g_live.push_back({ RE::NiPointer<RE::BSTempEffectParticle>(effect), Clock::now() + ms, label, effect == nullptr });
-				g_alive = static_cast<int>(g_live.size());
-				if (!effect) {
-					SetLastCheck(std::format("{}: impact played", label));
-				}
-			} else if (method == Method::Impact) {
-				SetLastCheck(std::format("{}: impact not played (no ground under the foot?)", label));
-			}
-			logger::debug("  puff {} via {} '{}' -> {}, {} alive", label, method == Method::Impact ? "impact" : "direct", *path,
-				played ? "played" : "FAILED", g_live.size());
-		}
-
-		// ---- persistence ------------------------------------------------------------------------------------
-
-		void WriteProfile(std::ofstream& a_out, const char* a_section, const Profile& p)
-		{
-			const auto range = [&](const char* a_key, const Range& a_range) {
-				a_out << "f" << a_key << "Min = " << a_range.min << "\nf" << a_key << "Max = " << a_range.max << "\n";
-			};
-			a_out << "[" << a_section << "]\n"
-				  << "bEnabled = " << (p.enabled ? 1 : 0) << "\n"
-				  << "iCountMin = " << p.countMin << "\niCountMax = " << p.countMax << "\n";
-			range("Speed", p.speed);
-			range("UpAngle", p.upAngle);
-			a_out << "fSpread = " << p.spread << "\n";
-			range("Size", p.size);
-			range("Life", p.life);
-			a_out << "fHold = " << p.hold << "\n"
-				  << "fRed = " << p.color[0] << "\nfGreen = " << p.color[1] << "\nfBlue = " << p.color[2] << "\n";
-			range("Opacity", p.opacity);
-			a_out << "fLighting = " << p.lighting << "\n";
-			a_out << "fYawJitter = " << p.yawJitter << "\n\n";
-		}
-
-		// Builds a profile from one INI section. Also reads the older value + variation keys (centre +- variation).
-		void ReadProfile(Profile& p, const std::map<std::string, float>& a_values)
-		{
-			const auto get = [&](const char* a_key) -> std::optional<float> {
-				const auto it = a_values.find(a_key);
-				return it == a_values.end() ? std::nullopt : std::optional<float>(it->second);
-			};
-			const auto range = [&](Range& a_range, const char* a_name, const char* a_oldValue, const char* a_oldVariation) {
-				const std::string name = a_name;
-				if (const auto lo = get(("f" + name + "Min").c_str())) {
-					a_range.min = *lo;
-				}
-				if (const auto hi = get(("f" + name + "Max").c_str())) {
-					a_range.max = *hi;
-				}
-				if (const auto old = get(a_oldValue)) {
-					const float variation = a_oldVariation ? get(a_oldVariation).value_or(0.0f) : 0.0f;
-					a_range = { *old - variation, *old + variation };
-				}
-				if (a_range.min > a_range.max) {
-					std::swap(a_range.min, a_range.max);
-				}
-			};
-			if (const auto v = get("bEnabled")) p.enabled = *v != 0.0f;
-			if (const auto v = get("iCount")) p.countMin = p.countMax = static_cast<int>(*v);
-			if (const auto v = get("iCountMin")) p.countMin = static_cast<int>(*v);
-			if (const auto v = get("iCountMax")) p.countMax = static_cast<int>(*v);
-			p.countMin = std::clamp(p.countMin, 1, 6);
-			p.countMax = std::clamp(p.countMax, p.countMin, 6);
-			range(p.speed, "Speed", "fSpeed", "fSpeedVariation");
-			range(p.upAngle, "UpAngle", "fUpAngle", "fUpVariation");
-			range(p.size, "Size", "fSize", "fSizeVariation");
-			range(p.life, "Life", "fLife", "fLifeVariation");
-			range(p.opacity, "Opacity", "fOpacity", nullptr);
-			if (const auto v = get("fSpread")) p.spread = *v;
-			if (const auto v = get("fHold")) p.hold = *v;
-			if (const auto v = get("fRed")) p.color[0] = *v;
-			if (const auto v = get("fGreen")) p.color[1] = *v;
-			if (const auto v = get("fBlue")) p.color[2] = *v;
-			if (const auto v = get("fYawJitter")) p.yawJitter = *v;
-			if (const auto v = get("fLighting")) p.lighting = std::clamp(*v, 0.0f, 1.0f);
-		}
-
-		void ReadLab(const std::map<std::string, float>& a_values)
-		{
-			for (const auto& [key, v] : a_values) {
-				if (key == "iMethod") method = v == 1.0f ? Method::Direct : Method::Impact;
-				else if (key == "iOrientation") orientation = std::clamp(static_cast<int>(v), 0, 2);
-				else if (key == "fBackTilt") backTilt = v;
-				else if (key == "fAimOffset") aimOffset = v;
-			}
-		}
+		// Before any puff is loaded, so the engine has nothing cached yet: set 0 carries the current colours.
+		const int written = WriteGeneration(0, CurrentLook());
+		logger::info("Puffs ready ({} model files updated for the colour settings)", written);
 	}
 
-	Profile DefaultProfile(Settings::Surface a_surface)
+	void RefreshSurfaces()
 	{
-		// enabled, count min/max, speed, up angle, spread, size, life, hold, colour, opacity, lighting, yaw jitter
-		switch (a_surface) {
-		case Surface::Snow:  // kicked up behind into the air (tuned in game)
-			return { true, 6, 6, { 30.0f, 90.0f }, { 10.0f, 10.0f }, 145.0f, { 40.0f, 120.0f }, { 1.0f, 3.0f }, 0.10f, { 0.858f, 0.919f, 1.0f }, { 0.45f, 0.45f }, 1.0f, 15.0f };
-		case Surface::Ash:
-			return { true, 3, 3, { 6.0f, 14.0f }, { 35.0f, 65.0f }, 35.0f, { 11.0f, 17.0f }, { 2.1f, 2.7f }, 0.10f, { 0.38f, 0.36f, 0.35f }, { 0.60f, 0.60f }, 1.0f, 15.0f };
-		case Surface::Dirt:  // small, quick, low puff that stays on the ground
-			return { true, 2, 2, { 9.0f, 19.0f }, { 2.0f, 14.0f }, 50.0f, { 8.0f, 12.0f }, { 0.8f, 1.2f }, 0.0f, { 0.42f, 0.37f, 0.31f }, { 0.60f, 0.60f }, 1.0f, 15.0f };
-		case Surface::Gravel:
-			return { true, 2, 2, { 9.0f, 19.0f }, { 2.0f, 14.0f }, 50.0f, { 8.0f, 12.0f }, { 0.8f, 1.2f }, 0.0f, { 0.45f, 0.43f, 0.40f }, { 0.55f, 0.55f }, 1.0f, 15.0f };
-		case Surface::Grass:
-			return { true, 1, 1, { 8.0f, 16.0f }, { 2.0f, 14.0f }, 50.0f, { 7.0f, 11.0f }, { 0.7f, 1.1f }, 0.0f, { 0.40f, 0.36f, 0.30f }, { 0.35f, 0.35f }, 1.0f, 15.0f };
-		case Surface::Sand:
-			return { true, 3, 3, { 8.0f, 16.0f }, { 13.0f, 37.0f }, 40.0f, { 10.0f, 14.0f }, { 1.2f, 1.6f }, 0.05f, { 0.70f, 0.63f, 0.50f }, { 0.55f, 0.55f }, 1.0f, 15.0f };
-		case Surface::Mud:  // wet: no dust by default
-			return { false, 1, 1, { 5.0f, 11.0f }, { 5.0f, 15.0f }, 40.0f, { 6.0f, 10.0f }, { 0.6f, 1.0f }, 0.0f, { 0.30f, 0.26f, 0.22f }, { 0.45f, 0.45f }, 1.0f, 15.0f };
-		default:
-			return {};
-		}
+		SKSE::GetTaskInterface()->AddUITask([] { FillSet(); });
 	}
 
-	std::array<Profile, Settings::kSurfaceCount>& Profiles()
+	void LookChanged()
 	{
-		return g_profiles;
-	}
-
-	void Load()
-	{
-		for (std::size_t i = 0; i < Settings::kSurfaceCount; ++i) {
-			g_profiles[i] = DefaultProfile(static_cast<Surface>(i));
+		if (g_lookQueued.exchange(true)) {
+			return;  // one rewrite is already waiting and will pick up this change too
 		}
-		std::ifstream in(kIniPath);
-		if (!in) {
-			return;
-		}
-		std::map<std::string, std::map<std::string, float>> sections;
-		std::string                                         section;
-		std::string                                         line;
-		while (std::getline(in, line)) {
-			std::erase_if(line, [](char c) { return c == ' ' || c == '\t' || c == '\r'; });
-			if (line.empty() || line[0] == ';') {
-				continue;
-			}
-			if (line.front() == '[' && line.back() == ']') {
-				section = line.substr(1, line.size() - 2);
-				continue;
-			}
-			const auto eq = line.find('=');
-			if (eq != std::string::npos) {
-				try {
-					sections[section][line.substr(0, eq)] = std::stof(line.substr(eq + 1));
-				} catch (...) {
-				}
-			}
-		}
-		for (std::size_t i = 0; i < Settings::kSurfaceCount; ++i) {
-			if (const auto it = sections.find(Settings::kSurfaceInfo[i].label); it != sections.end()) {
-				ReadProfile(g_profiles[i], it->second);
-			}
-		}
-		if (const auto it = sections.find("Lab"); it != sections.end()) {
-			ReadLab(it->second);
-		}
-		logger::info("Loaded puff profiles from {}", kIniPath);
-	}
-
-	void Save()
-	{
-		std::ofstream out(kIniPath, std::ios::trunc);
-		if (!out) {
-			return;
-		}
-		out << "; Footstep puff profiles per surface (written by the in-game particle lab).\n\n";
-		for (std::size_t i = 0; i < Settings::kSurfaceCount; ++i) {
-			WriteProfile(out, Settings::kSurfaceInfo[i].label, g_profiles[i]);
-		}
-		out << "[Lab]\n"
-			<< "iMethod = " << (method == Method::Direct ? 1 : 0) << "\n"
-			<< "iOrientation = " << orientation.load() << "\n"
-			<< "fBackTilt = " << backTilt.load() << "\n"
-			<< "fAimOffset = " << aimOffset.load() << "\n";
-	}
-
-	void OnStep(RE::Actor* a_actor, const RE::NiPoint3& a_foot, const char* a_footNode, RE::MATERIAL_ID a_material)
-	{
-		if (!enabled) {
-			return;
-		}
-		const auto surface = Footprints::Classify(a_material);
-		if (!surface || !Settings::IsOn(*surface) || !g_profiles[static_cast<std::size_t>(*surface)].enabled) {
-			return;
-		}
-		Spawn(a_actor, a_foot, a_footNode, *surface, "step");
-	}
-
-	void PuffNow(Settings::Surface a_surface)
-	{
-		SKSE::GetTaskInterface()->AddUITask([a_surface] {
-			const auto player = RE::PlayerCharacter::GetSingleton();
-			if (!player || !player->Get3D(false)) {
-				return;
-			}
-			RE::NiPoint3 foot = player->GetPosition();
-			static const RE::BSFixedString kRightFoot{ "NPC R Foot [Rft ]"sv };
-			if (const auto node = player->Get3D(false)->GetObjectByName(kRightFoot)) {
-				foot = node->world.translate;
-			}
-			Spawn(player, foot, kRightFoot.c_str(), a_surface, "button");
+		SKSE::GetTaskInterface()->AddUITask([] {
+			g_lookQueued = false;
+			// The current set may be cached by the engine; write the next one and switch to it.
+			const int next = (g_generation + 1) % PuffData::kGenerations;
+			const int written = WriteGeneration(next, CurrentLook());
+			g_generation = next;
+			logger::info("Puff colours updated (set {}, {} files written)", next, written);
 		});
+	}
+
+	void OnStep(RE::Actor* a_actor, const char* a_footNode)
+	{
+		const int state = PickState(a_actor);
+		g_lastState = state;
+		if (state >= 0) {
+			const bool played = Play(a_actor, a_footNode, state);
+			logger::debug("  puff {} at {:.0f} u/s -> {}", PuffData::kStates[state].name, g_lastSpeed.load(), played ? "played" : "none");
+		}
+	}
+
+	void OnLanding(RE::Actor* a_actor, const char* const (&a_footNodes)[2])
+	{
+		if (!Settings::landingPuff) {
+			return;
+		}
+		for (const auto node : a_footNodes) {
+			Play(a_actor, node, kSprint);
+		}
 	}
 
 	Stats GetStats()
 	{
-		// Called by the menu (render thread): ask the main thread to drop expired puffs (one request in flight at a time).
-		static std::atomic<bool> queued{ false };
-		if (!queued.exchange(true)) {
-			SKSE::GetTaskInterface()->AddUITask([] {
-				PruneAndCountAlive();
-				queued = false;
-			});
-		}
-		std::scoped_lock lock(g_lastCheckLock);
-		return { g_alive.load(), g_lastCheck };
+		return { g_alive.load(), g_lastSpeed.load(), { g_stateSpeeds[0].load(), g_stateSpeeds[1].load(), g_stateSpeeds[2].load() },
+			g_lastState.load() };
 	}
 }

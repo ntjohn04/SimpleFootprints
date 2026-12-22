@@ -11,7 +11,6 @@ SKSEPluginLoad(const SKSE::LoadInterface* a_skse)
 
 	Settings::Load();
 	Settings::ApplyLogLevel();
-	Particles::Load();
 	Footprints::RecordMainThread();
 
 	SKSE::GetMessagingInterface()->RegisterListener([](SKSE::MessagingInterface::Message* a_msg) {
@@ -21,6 +20,7 @@ SKSEPluginLoad(const SKSE::LoadInterface* a_skse)
 			break;
 		case SKSE::MessagingInterface::kDataLoaded:
 			Footprints::Install();
+			Particles::Install();
 			break;
 		default:
 			break;

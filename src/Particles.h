@@ -2,72 +2,33 @@
 
 #include "Settings.h"
 
-// Footstep puffs (lab stage). A stripped vanilla ground-dust effect (tools/make_puff.py) is spawned at the foot on
-// each step. Every look setting lives in a per-surface Profile; the lab writes each changed profile into a fresh
-// copy of the model (Meshes/SimpleFootprints/lab), so changes apply to the next puff without restarting the game.
+// Footstep puffs on snow and ash. A stripped vanilla ground-dust effect (tools/make_puff.py) is played like vanilla
+// arrow dust: a particle-only impact at the foot, so the engine's own ground check under the foot decides the surface
+// and objects such as bridges, trees and rocks (wood or stone material) get none. Which puff (walk, run, sprint)
+// follows the player's real speed, blended between the speeds learned for each state.
 namespace Particles
 {
-	// A value picked evenly between min and max. Per particle for speed, up angle, size and life (the engine's
-	// centre +- variation); per puff (step) for count and opacity, which the lab spreads over the model copies.
-	struct Range
-	{
-		float min{ 0.0f };
-		float max{ 0.0f };
+	inline constexpr int kMaxAlive = PuffData::kCopies;  // player puffs alive at once (one model copy each)
 
-		float Mid() const { return 0.5f * (min + max); }
-		float Half() const { return 0.5f * (max - min); }
-		bool  operator==(const Range&) const = default;
-	};
+	// kDataLoaded: creates the impact forms and makes sure the puff files carry the colour settings.
+	void Install();
 
-	struct Profile
-	{
-		bool  enabled{ true };
-		int   countMin{ 1 };                 // particles per puff (1-6)
-		int   countMax{ 3 };
-		Range speed{ 5.0f, 13.0f };          // units/s
-		Range upAngle{ 30.0f, 60.0f };       // degrees above the ground: 0 = skims along the ground, 90 = straight up
-		float spread{ 40.0f };               // degrees either side of straight behind
-		Range size{ 13.0f, 19.0f };          // initial radius
-		Range life{ 2.2f, 2.8f };            // seconds
-		float hold{ 0.0f };                  // fraction of life at full opacity before fading out (0 = fade from the start)
-		float color[3]{ 0.45f, 0.42f, 0.39f };
-		Range opacity{ 0.8f, 0.8f };
-		float lighting{ 1.0f };              // how much scene light (sun, moon, ambient) tints the puff: 0 = unlit
-		float yawJitter{ 15.0f };            // random degrees added to "behind" per puff
+	// Puff surface toggles changed (queues a main-thread task).
+	void RefreshSurfaces();
 
-		bool operator==(const Profile&) const = default;
-	};
+	// Colour or strength changed: writes a fresh set of puff files (queued main-thread task; coalesces edits).
+	void LookChanged();
 
-	// Profiles indexed by Settings::Surface. Main thread only (menu and step handler).
-	std::array<Profile, Settings::kSurfaceCount>& Profiles();
-	Profile DefaultProfile(Settings::Surface a_surface);
-
-	inline std::atomic<bool> enabled{ true };      // lab: puffs on steps
-	// Lab: how puffs are spawned. Impact = a particle-only impact form played at the foot (the engine's own route, as
-	// arrow dust); Direct = TESObjectCELL::PlaceParticleEffect.
-	enum class Method
-	{
-		Impact,
-		Direct,
-	};
-	inline std::atomic<Method> method{ Method::Impact };
-	inline std::atomic<int>    orientation{ 0 };     // impact: 0 surface normal, 1 projectile vector, 2 reflected
-	inline std::atomic<float>  backTilt{ 0.5f };     // impact: how far the pick ray leans towards "behind"
-	inline std::atomic<float> aimOffset{ 0.0f };  // lab: degrees added to "behind", in case the engine's rotation differs
-	inline constexpr int     kMaxAlive = 20;  // player puffs alive at once (each profile is written as this many copies)
-
-	void Load();  // from SimpleFootprints_Particles.ini
-	void Save();
-
-	// Main thread: a footstep at a_foot (foot bone) on landscape material a_material.
-	void OnStep(RE::Actor* a_actor, const RE::NiPoint3& a_foot, const char* a_footNode, RE::MATERIAL_ID a_material);
-	// Debug button: one puff under the right foot using a_surface's profile.
-	void PuffNow(Settings::Surface a_surface);
+	// Main thread: a planted foot (a_footNode is the foot bone's name) and a jump landing.
+	void OnStep(RE::Actor* a_actor, const char* a_footNode);
+	void OnLanding(RE::Actor* a_actor, const char* const (&a_footNodes)[2]);
 
 	struct Stats
 	{
-		int         alive{ 0 };
-		std::string lastCheck;  // whether the most recent puff got its model
+		int                  alive{ 0 };
+		float                speed{ 0.0f };         // horizontal speed at the last step, units/s
+		std::array<float, 3> stateSpeeds{};         // learned walk, run, sprint speeds
+		int                  lastState{ -1 };       // PuffData::kStates index of the last puff, -1 none (sneaking)
 	};
 	Stats GetStats();
 }

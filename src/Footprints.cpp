@@ -5,7 +5,6 @@
 #include <chrono>
 #include <cstring>
 #include <thread>
-#include <unordered_set>
 
 // How a footprint gets placed:
 //   1. The engine fires BGSFootstepEvent (on an animation worker thread) when a foot plants.
@@ -45,8 +44,7 @@ namespace Footprints
 		{
 			std::string          normal;
 			std::vector<Variant> looks;
-			RE::BGSImpactDataSet*           soft{ nullptr };  // enabled soft materials -> snow / earth look
-			RE::BGSImpactDataSet*           all{ nullptr };   // every material -> snow / earth look (debug buttons)
+			RE::BGSImpactDataSet* soft{ nullptr };  // enabled soft materials -> snow / earth look
 		};
 
 		Print MakePrint(std::string_view a_kind, std::string_view a_side, bool a_perSurface)
@@ -74,7 +72,7 @@ namespace Footprints
 			{ MakePrint("footwear", "r", true), MakePrint("footwear", "l", true) },
 		} };
 
-		// Which of a print's looks a material uses. Hard materials (only in the debug "all" sets) use dirt's.
+		// Which of a print's looks a material uses.
 		const Variant& LookFor(const Print& a_print, RE::MATERIAL_ID a_material)
 		{
 			if (a_print.looks.size() == 1) {
@@ -97,14 +95,12 @@ namespace Footprints
 		std::atomic<std::uint32_t>         g_skipped{ 0 };
 		std::atomic<RE::MATERIAL_ID>       g_lastMaterial{ RE::MATERIAL_ID::kNone };
 		std::atomic<std::uint32_t>         g_spaced{ 0 };
+		std::atomic<Ground>                g_ground{ Ground::kUnknown };
 		std::array<std::atomic<double>, 2> g_lastStepTime{};  // seconds, steady clock
+		std::atomic<double>                g_lastLandingTime{ 0.0 };
 
-		// Main thread only (HandleStep and the menu both run there).
-		constexpr std::size_t                        kStrideHistory = 8;
-		std::array<std::optional<RE::NiPoint3>, 2>   g_lastStepPos{};   // every step, for the stride readout
-		std::array<std::optional<RE::NiPoint3>, 2>   g_lastPrintPos{};  // last placed print, for the spacing rule
-		std::array<std::array<float, kStrideHistory>, 2> g_strides{};
-		std::array<std::size_t, 2>                   g_strideCount{};
+		// Main thread only.
+		std::array<std::optional<RE::NiPoint3>, 2> g_lastPrintPos{};  // last placed print, for the spacing rule
 
 		float HorizontalDistance(const RE::NiPoint3& a, const RE::NiPoint3& b)
 		{
@@ -170,12 +166,24 @@ namespace Footprints
 			return a_actor->GetWornArmor(RE::BGSBipedObjectForm::BipedObjectSlot::kFeet) ? kFootwear : kBarefoot;
 		}
 
-		// The engine casts from the foot bone along a_direction and places the set's decal for the material hit.
-		bool PlayAtFoot(RE::Actor* a_actor, Foot a_foot, bool a_anySurface, RE::NiPoint3 a_direction, float a_length)
+		// Ground or an object (bridge, rock, tree) under the foot: the foot bone well above the landscape means an
+		// object. Exteriors only (interiors have no landscape).
+		Ground GroundAt(RE::Actor* a_actor, const RE::NiPoint3& a_foot)
+		{
+			const auto tes = RE::TES::GetSingleton();
+			float      landZ = 0.0f;
+			if (!tes || !IsExterior(a_actor) || !tes->GetLandHeight(a_foot, landZ)) {
+				return Ground::kUnknown;
+			}
+			return a_foot.z - landZ > 30.0f ? Ground::kObject : Ground::kLandscape;
+		}
+
+		// The engine casts from the foot bone straight down and places the set's decal for the material hit.
+		bool PlayAtFoot(RE::Actor* a_actor, Foot a_foot)
 		{
 			const auto impacts = RE::BGSImpactManager::GetSingleton();
 			auto&      print = g_prints[CurrentKind(a_actor)][a_foot];
-			const auto set = a_anySurface ? print.all : print.soft;
+			const auto set = print.soft;
 			if (!impacts || !set) {
 				return false;
 			}
@@ -186,21 +194,11 @@ namespace Footprints
 					d.decalMinWidth = d.decalMaxWidth = Settings::size * kWidthRatio;
 				}
 			}
-			return impacts->PlayImpactEffect(a_actor, set, kFootNodeNames[a_foot], a_direction, a_length, false, false);
+			RE::NiPoint3 down{ 0.0f, 0.0f, -1.0f };
+			return impacts->PlayImpactEffect(a_actor, set, kFootNodeNames[a_foot], down, kPickLength, false, false);
 		}
 
-		void RecordStride(Foot a_foot, const RE::NiPoint3& a_pos)
-		{
-			if (const auto& last = g_lastStepPos[a_foot]) {
-				const float d = HorizontalDistance(*last, a_pos);
-				if (d < 400.0f) {  // ignore teleports and load screens
-					g_strides[a_foot][g_strideCount[a_foot]++ % kStrideHistory] = d;
-				}
-			}
-			g_lastStepPos[a_foot] = a_pos;
-		}
-
-		void HandleStep(Foot a_foot, bool a_test)
+		void HandleStep(Foot a_foot)
 		{
 			const auto player = RE::PlayerCharacter::GetSingleton();
 			if (!player || !player->GetParentCell() || !player->Get3D(false)) {
@@ -210,64 +208,46 @@ namespace Footprints
 			const auto pos = FootPosition(player, a_foot);
 			const auto land = LandMaterialAt(player, pos);
 			g_lastMaterial = land;
+			g_ground = GroundAt(player, pos);
 
-			if (!a_test) {
-				RecordStride(a_foot, pos);
-				Particles::OnStep(player, pos, kFootNodeNames[a_foot], land);  // footstep puffs (lab stage)
-				if (const auto& lastPrint = g_lastPrintPos[a_foot]) {
-					const float d = HorizontalDistance(*lastPrint, pos);
-					if (d < Settings::minSpacing) {
-						++g_spaced;
-						logger::debug("  [{}] {:.1f} units from last print (< {:.0f}), spaced out", footName, d, Settings::minSpacing.load());
-						return;
-					}
+			Particles::OnStep(player, kFootNodeNames[a_foot]);
+			if (const auto& lastPrint = g_lastPrintPos[a_foot]) {
+				const float d = HorizontalDistance(*lastPrint, pos);
+				if (d < Settings::minSpacing) {
+					++g_spaced;
+					logger::debug("  [{}] {:.1f} units from last print (< {:.0f}), spaced out", footName, d, Settings::minSpacing.load());
+					return;
 				}
 			}
 
-			const bool played = PlayAtFoot(player, a_foot, a_test, { 0.0f, 0.0f, -1.0f }, kPickLength);
+			const bool played = PlayAtFoot(player, a_foot);
 			if (played) {
 				++g_placed;
-				if (!a_test) {
-					g_lastPrintPos[a_foot] = pos;
-				}
+				g_lastPrintPos[a_foot] = pos;
 			} else {
 				++g_skipped;
 			}
-			logger::debug("  [{}] {} {}: land material {} -> {}{}", footName, CurrentKind(player) == kFootwear ? "footwear" : "barefoot",
-				a_test ? "test print" : "footprint",
+			logger::debug("  [{}] {} footprint: land material {} -> {}{}", footName, CurrentKind(player) == kFootwear ? "footwear" : "barefoot",
 				RE::MaterialIDToString(land), played ? "placed" : "not placed (hard ground)",
 				std::this_thread::get_id() == g_mainThread ? "" : "  [NOT MAIN THREAD]");
 		}
 
-		// Debug: one print under the right foot and one fMinSpacing straight ahead of it.
-		void SpacingPreview()
+		// Landing from a jump: both feet print (no spacing rule) and, if enabled, a landing puff at each.
+		void HandleLanding()
 		{
 			const auto player = RE::PlayerCharacter::GetSingleton();
-			const auto tes = RE::TES::GetSingleton();
-			if (!player || !tes || !player->GetParentCell() || !player->Get3D(false)) {
+			if (!player || !player->GetParentCell() || !player->Get3D(false)) {
 				return;
 			}
-			const auto foot = FootPosition(player, kRight);
-			// Foot bone height above the ground, so an angled ray can land exactly `spacing` ahead.
-			float height = 12.0f;
-			float groundZ = 0.0f;
-			if (IsExterior(player) && tes->GetLandHeight(foot, groundZ) && foot.z - groundZ > 1.0f && foot.z - groundZ < 80.0f) {
-				height = foot.z - groundZ;
+			for (const auto foot : { kLeft, kRight }) {
+				const auto pos = FootPosition(player, foot);
+				if (PlayAtFoot(player, foot)) {
+					++g_placed;
+					g_lastPrintPos[foot] = pos;
+				}
 			}
-			const float        heading = player->GetAngleZ();
-			const RE::NiPoint3 forward{ std::sin(heading), std::cos(heading), 0.0f };
-			const float        spacing = Settings::minSpacing;
-
-			const bool first = PlayAtFoot(player, kRight, true, { 0.0f, 0.0f, -1.0f }, kPickLength);
-			bool       second = first;
-			if (spacing > 0.5f) {
-				RE::NiPoint3 dir = forward * spacing + RE::NiPoint3{ 0.0f, 0.0f, -height };
-				const float  length = dir.Length();
-				dir = dir * (1.0f / length);
-				second = PlayAtFoot(player, kRight, true, dir, length * 1.5f + 16.0f);
-			}
-			logger::debug("Spacing preview: {:.0f} units, foot {:.1f} above ground -> {} / {}", spacing, height,
-				first ? "placed" : "missed", second ? "placed" : "missed");
+			Particles::OnLanding(player, kFootNodeNames);
+			logger::debug("Landing");
 		}
 
 		class FootstepSink final : public RE::BSTEventSink<RE::BGSFootstepEvent>
@@ -291,13 +271,20 @@ namespace Footprints
 
 				++g_steps;
 				const std::string_view tag = a_event->tag.c_str();
-				const auto             foot = FootFromTag(tag);
+				const double           now = NowSeconds();
+				if (ContainsNoCase(tag, "JumpDown")) {  // landing from a jump or fall
+					if (now - g_lastLandingTime.load() > 0.3) {
+						g_lastLandingTime = now;
+						SKSE::GetTaskInterface()->AddUITask([] { HandleLanding(); });
+					}
+					return RE::BSEventNotifyControl::kContinue;
+				}
+				const auto foot = FootFromTag(tag);
 				if (!foot) {
 					logger::debug("Step '{}' (no foot, ignored)", tag);
 					return RE::BSEventNotifyControl::kContinue;
 				}
 
-				const double now = NowSeconds();
 				auto&        last = g_lastStepTime[*foot];
 				if (now - last.load() < Settings::minStepInterval) {
 					logger::debug("Step '{}' throttled", tag);
@@ -307,7 +294,7 @@ namespace Footprints
 
 				logger::debug("Step '{}'", tag);
 				// Footstep events arrive on animation worker threads; the impact is played on the main thread.
-				SKSE::GetTaskInterface()->AddUITask([f = *foot] { HandleStep(f, false); });
+				SKSE::GetTaskInterface()->AddUITask([f = *foot] { HandleStep(f); });
 				return RE::BSEventNotifyControl::kContinue;
 			}
 		};
@@ -397,27 +384,27 @@ namespace Footprints
 			return nullptr;
 		}
 
-		// Maps material types to the print's snow or earth look; a_softOnly limits it to enabled soft surfaces.
-		void FillSet(RE::BGSImpactDataSet* a_set, const Print& a_print, bool a_softOnly)
+		// Maps every enabled soft material type to each print's look for it. Main thread only.
+		void FillSets()
 		{
-			if (!a_set) {
-				return;
-			}
-			a_set->impactMap.clear();
-			for (const auto type : RE::TESDataHandler::GetSingleton()->GetFormArray<RE::BGSMaterialType>()) {
-				if (!type) {
-					continue;
-				}
-				if (a_softOnly) {
-					const auto surface = Classify(type->materialID);
-					if (!surface || !Settings::IsOn(*surface)) {
+			for (auto& kind : g_prints) {
+				for (auto& print : kind) {
+					if (!print.soft) {
 						continue;
 					}
-				}
-				if (const auto impact = LookFor(a_print, type->materialID).impact) {
-					a_set->impactMap.insert_or_assign(type, impact);
+					print.soft->impactMap.clear();
+					for (const auto type : RE::TESDataHandler::GetSingleton()->GetFormArray<RE::BGSMaterialType>()) {
+						const auto surface = type ? Classify(type->materialID) : std::nullopt;
+						if (surface && Settings::IsOn(*surface)) {
+							if (const auto impact = LookFor(print, type->materialID).impact) {
+								print.soft->impactMap.insert_or_assign(type, impact);
+							}
+						}
+					}
 				}
 			}
+			const auto set = g_prints[0][0].soft;
+			logger::info("Footprint surfaces: {} material types mapped", set ? set->impactMap.size() : 0);
 		}
 
 		bool CreateImpacts()
@@ -432,8 +419,7 @@ namespace Footprints
 			for (auto& kind : g_prints) {
 				for (auto& print : kind) {
 					print.soft = CreateForm<RE::BGSImpactDataSet>();
-					print.all = CreateForm<RE::BGSImpactDataSet>();
-					if (!print.soft || !print.all) {
+					if (!print.soft) {
 						logger::error("Could not create the footprint impact data sets");
 						return false;
 					}
@@ -467,12 +453,11 @@ namespace Footprints
 						look.textureDecal = impact->dData;
 						look.texture->decalData = &look.textureDecal;
 					}
-					FillSet(print.all, print, false);
 				}
 			}
 			const auto& d = g_prints[0][0].looks.front().impact->dData.data;
 			logger::info("Footprint decals: depth={} flags={:02X}", d.depth, static_cast<std::uint8_t>(d.flags));
-			RefreshSurfaces();
+			FillSets();
 			return true;
 		}
 	}
@@ -523,90 +508,11 @@ namespace Footprints
 
 	void RefreshSurfaces()
 	{
-		// Runs on the main thread (startup or the settings menu), same as every impact lookup.
-		for (auto& kind : g_prints) {
-			for (auto& print : kind) {
-				FillSet(print.soft, print, true);
-			}
-		}
-		const auto set = g_prints[0][0].soft;
-		logger::info("Footprint surfaces: {} material types mapped", set ? set->impactMap.size() : 0);
-	}
-
-	void PlaceTestPrint()
-	{
-		SKSE::GetTaskInterface()->AddUITask([] { HandleStep(kRight, true); });
-	}
-
-	void PlaceSpacingPreview()
-	{
-		SKSE::GetTaskInterface()->AddUITask([] { SpacingPreview(); });
-	}
-
-	void ClearAll()
-	{
-		SKSE::GetTaskInterface()->AddUITask([] {
-			const auto decals = RE::BGSDecalManager::GetSingleton();
-			if (!decals) {
-				return;
-			}
-			std::unordered_set<const RE::BGSTextureSet*> ours;
-			for (const auto& kind : g_prints) {
-				for (const auto& print : kind) {
-					for (const auto& look : print.looks) {
-						ours.insert(look.texture);
-					}
-				}
-			}
-			// Our decals are found by texture set and marked expired; the engine then removes them as it does any
-			// decal whose time is up. No tracking of our own.
-			int found = 0;
-			const auto expire = [&](RE::BSTempEffect* a_effect) {
-				if (!a_effect) {
-					return;
-				}
-				const RE::BGSTextureSet* texture = nullptr;
-				switch (a_effect->GetType()) {
-				case RE::TEMP_EFFECT_TYPE::kDecal:
-					texture = static_cast<RE::BSTempEffectSimpleDecal*>(a_effect)->textureSet;
-					break;
-				case RE::TEMP_EFFECT_TYPE::kGeometryDecal:
-					texture = static_cast<RE::BSTempEffectGeometryDecal*>(a_effect)->texSet;
-					break;
-				default:
-					return;
-				}
-				if (ours.contains(texture)) {
-					if (found == 0) {
-						logger::debug("  clearing: first footprint has age {:.1f} / lifetime {:.1f}", a_effect->age, a_effect->lifetime);
-					}
-					a_effect->lifetime = 0.001f;
-					a_effect->age = 1.0f;
-					++found;
-				}
-			};
-			for (const auto& effect : decals->decals) {
-				expire(effect.get());
-			}
-			for (const auto& effect : decals->simpleDecals) {
-				expire(effect.get());
-			}
-			logger::info("Clear footprints: {} marked expired ({} decals, {} simple decals in the manager)", found,
-				decals->decals.size(), decals->simpleDecals.size());
-		});
+		SKSE::GetTaskInterface()->AddUITask([] { FillSets(); });
 	}
 
 	Stats GetStats()
 	{
-		Stats stats{ g_steps.load(), g_placed.load(), g_skipped.load(), g_spaced.load(), g_lastMaterial.load() };
-		for (std::size_t f = 0; f < 2; ++f) {
-			const auto n = std::min(g_strideCount[f], kStrideHistory);
-			if (n == 0) {
-				continue;
-			}
-			stats.lastStride[f] = g_strides[f][(g_strideCount[f] - 1) % kStrideHistory];
-			stats.minStride[f] = *std::min_element(g_strides[f].begin(), g_strides[f].begin() + n);
-		}
-		return stats;
+		return { g_steps.load(), g_placed.load(), g_skipped.load(), g_spaced.load(), g_lastMaterial.load(), g_ground.load() };
 	}
 }
