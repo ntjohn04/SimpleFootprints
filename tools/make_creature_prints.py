@@ -125,11 +125,30 @@ def big_round_pad():
     return finish(depth, seed=63, blur=2.5, noise=0.15)
 
 
+def troll_foot():
+    # Trolls: a broad sole pad (heel at the back) and three long, splayed toes, joined only near their bases by
+    # shallow webbing, each ending in a deep claw point.
+    u, v = grid()
+    depth = blob(u, v, 0, -0.30, 0.42, 0.52) * 0.85                       # sole, heel at the back
+    web = blob(u, v, 0, 0.30, 0.52, 0.26) * (v > 0.1)
+    depth = np.maximum(depth, web * 0.35)
+    for x1, y1 in ((-0.54, 0.66), (0.0, 0.76), (0.54, 0.66)):
+        x0 = x1 * 0.35
+        toe, t = capsule(u, v, x0, 0.0, x1, y1, 0.20, 0.12)
+        depth = np.maximum(depth, toe * (0.82 + 0.12 * t))
+        dx, dy = x1 - x0, y1
+        n = np.hypot(dx, dy)
+        claw, ct = capsule(u, v, x1 + dx / n * 0.08, y1 + dy / n * 0.08, x1 + dx / n * 0.22, y1 + dy / n * 0.22, 0.07, 0.015)
+        depth = np.maximum(depth, claw * (1.0 + 0.1 * ct))
+    return finish(depth, seed=71, blur=2.0)
+
+
 SHAPES = {
     "horse_hoof": horse_hoof,
     "cloven_hoof": cloven_hoof,
     "paw": paw,
     "bird_claw": bird_claw,
+    "troll_foot": troll_foot,
 }
 UNUSED = {"big_round_pad": big_round_pad}  # drawn, not shipped (only right at an exact size)
 

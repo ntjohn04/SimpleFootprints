@@ -303,14 +303,6 @@ namespace Footprints
 				print = &g_prints[barefoot ? Kind::kBarefoot : Kind::kFootwear][foot];
 				width = kWidthRatio;
 				break;
-			case kFootwear:
-				print = &g_prints[Kind::kFootwear][foot];
-				width = kWidthRatio;
-				break;
-			case kBarefoot:
-				print = &g_prints[Kind::kBarefoot][foot];
-				width = kWidthRatio;
-				break;
 			default:
 				print = &g_creaturePrints[static_cast<std::size_t>(profile.shape) - static_cast<std::size_t>(kHorseHoof)];
 				break;

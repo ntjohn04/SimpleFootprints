@@ -15,28 +15,37 @@ namespace Creatures
 
 		constexpr Profile kHuman{ "\\character\\", kHumanoid, 1.0f, { kHumanFeet[0], kHumanFeet[1] }, kLeftRight, kFull, false };
 
-		// Bone names and tags read from the vanilla skeletons and behaviour files. First match wins.
+		// Bone names and tags read from the vanilla skeletons and behaviour files. First match wins. Sizes: the player's
+		// footprint length is 1; vanilla race heights are 1 (wolves and foxes 1.2, deer and elk 0.85) and nearly every
+		// creature has scale 1.
 		constexpr Profile kProfiles[]{
 			kHuman,
-			{ "\\draugr\\character assets\\skeleton.nif", kFootwear, 1.0f, { "NPC L Foot [LLft ]", "NPC R Foot [Rft ]" }, kLeftRight, kFull, false },
+			{ "\\draugr\\character assets\\skeleton.nif", kHumanoid, 1.0f, { "NPC L Foot [LLft ]", "NPC R Foot [Rft ]" }, kLeftRight, kFull, false },
 			{ "\\falmer\\", kHumanoid, 1.0f, { "NPC L Foot", "NPC R Foot" }, kLeftRight, kFull, false },
-			{ "\\boarriekling\\", kClovenHoof, 0.35f, { "Boar_LFrontLegHoof_1", "Boar_RFrontLeg_Hoof_1" }, kFront, kSmall, true },
+			{ "\\boarriekling\\", kClovenHoof, 0.65f, { "Boar_LFrontLegHoof_1", "Boar_RFrontLeg_Hoof_1" }, kFront, kSmall, true },
 			{ "\\riekling\\", kHumanoid, 0.7f, { "NPC L Foot", "NPC R Foot" }, kLeftRight, kSmall, false },
-			{ "\\troll\\", kBarefoot, 1.4f, { kHumanFeet[0], kHumanFeet[1] }, kAny, kFull, true },
-			{ "\\horse\\", kHorseHoof, 0.5f, { "HorseLFrontHoof", "HorseFrontRLegFrontHoof" }, kFront, kFull, true },
-			{ "\\deer\\", kClovenHoof, 0.4f, { "ElkLFrontHoof", "ElkRFrontHoof" }, kFront, kFull, true },
-			{ "\\cow\\", kClovenHoof, 0.45f, { "L_FrontHoof", "R_FrontHoof" }, kFront, kFull, true },
-			{ "\\goat\\", kClovenHoof, 0.3f, { "Goat_LFrontLegToe", "Goat_RFrontLegToe" }, kFront, kSmall, true },
-			{ "\\canine\\", kPaw, 0.4f, { "Canine_LFrontLegToe", "Canine_RFrontLegToe" }, kFront, kSmall, true },
-			{ "\\bear\\", kPaw, 0.65f, { "NPC LArmPalm", "NPC RArmPalm" }, kFront, kFull, true },
-			{ "\\sabrecat\\", kPaw, 0.55f, { "Sabrecat_LeftHand[LHnd]", "Sabrecat_RightHand[RHnd]" }, kFront, kFull, true },
-			{ "\\skeever\\", kPaw, 0.2f, { "LArm_Palm", "RArm_Palm" }, kFront, kNone, true },
-			{ "\\chicken\\", kBirdClaw, 0.3f, { "LeftAnkle", "RightAnkle" }, kAny, kNone, true },
-			{ "\\hagraven\\", kBirdClaw, 0.55f, { "NPC L Foot [Lft ]", "NPC R Foot [Lft ]" }, kLeftRight, kSmall, false },
+			{ "\\troll\\", kTrollFoot, 1.35f, { kHumanFeet[0], kHumanFeet[1] }, kAny, kFull, true },
+			{ "\\horse\\", kHorseHoof, 0.85f, { "HorseLFrontHoof", "HorseFrontRLegFrontHoof" }, kFront, kFull, true },
+			{ "\\deer\\", kClovenHoof, 0.75f, { "ElkLFrontHoof", "ElkRFrontHoof" }, kFront, kFull, true },
+			{ "\\cow\\", kClovenHoof, 0.85f, { "L_FrontHoof", "R_FrontHoof" }, kFront, kFull, true },
+			{ "\\goat\\", kClovenHoof, 0.55f, { "Goat_LFrontLegToe", "Goat_RFrontLegToe" }, kFront, kSmall, true },
+			{ "\\canine\\", kPaw, 0.55f, { "Canine_LFrontLegToe", "Canine_RFrontLegToe" }, kFront, kSmall, true },
+			{ "\\bear\\", kPaw, 1.1f, { "NPC LArmPalm", "NPC RArmPalm" }, kFront, kFull, true },
+			{ "\\sabrecat\\", kPaw, 0.9f, { "Sabrecat_LeftHand[LHnd]", "Sabrecat_RightHand[RHnd]" }, kFront, kFull, true },
+			{ "\\skeever\\", kPaw, 0.35f, { "LArm_Palm", "RArm_Palm" }, kFront, kNone, true },
+			{ "\\chicken\\", kBirdClaw, 0.35f, { "LeftAnkle", "RightAnkle" }, kAny, kNone, true },
+			{ "\\hagraven\\", kBirdClaw, 0.8f, { "NPC L Foot [Lft ]", "NPC R Foot [Lft ]" }, kLeftRight, kSmall, false },
 		};
 
-		// Foxes share the dog skeleton: smaller prints, no puffs.
-		constexpr Profile kFox{ "\\canine\\", kPaw, 0.25f, { "Canine_LFrontLegToe", "Canine_RFrontLegToe" }, kFront, kNone, true };
+		// Races that share a skeleton with a different-sized animal, told apart by editor ID.
+		constexpr Profile kFox{ "\\canine\\", kPaw, 0.4f, { "Canine_LFrontLegToe", "Canine_RFrontLegToe" }, kFront, kNone, true };
+		constexpr Profile kElk{ "\\deer\\", kClovenHoof, 1.0f, { "ElkLFrontHoof", "ElkRFrontHoof" }, kFront, kFull, true };
+		struct Override
+		{
+			const char*    editorID;  // lowercase fragment of the race's editor ID
+			const Profile* profile;
+		};
+		constexpr Override kOverrides[]{ { "fox", &kFox }, { "elk", &kElk } };
 
 		std::string Lower(std::string_view a_text)
 		{
@@ -56,9 +65,13 @@ namespace Creatures
 					break;
 				}
 			}
-			if (found && found->shape == kPaw && std::string_view(found->skeleton) == "\\canine\\" &&
-				Lower(a_race->GetFormEditorID()).find("fox") != std::string::npos) {
-				found = &kFox;
+			if (found) {
+				const auto editorID = Lower(a_race->GetFormEditorID() ? a_race->GetFormEditorID() : "");
+				for (const auto& over : kOverrides) {
+					if (std::string_view(over.profile->skeleton) == found->skeleton && editorID.find(over.editorID) != std::string::npos) {
+						found = over.profile;
+					}
+				}
 			}
 			static const auto npcKeyword = RE::TESForm::LookupByID<RE::BGSKeyword>(0x00013794);  // ActorTypeNPC
 			if (!found && npcKeyword && a_race->HasKeyword(npcKeyword)) {

@@ -7,16 +7,15 @@ namespace Creatures
 	enum class Shape : std::uint8_t
 	{
 		kHumanoid,  // boots or barefoot, by what's worn on the feet
-		kFootwear,  // always the boot print (draugr)
-		kBarefoot,  // always the barefoot print (trolls, enlarged)
 		kHorseHoof,
 		kClovenHoof,
 		kPaw,
 		kBirdClaw,
+		kTrollFoot,
 		kTotal
 	};
-	inline constexpr std::size_t kCreatureShapeCount = 4;  // kHorseHoof .. kBirdClaw: square textures
-	inline constexpr const char* kCreatureShapeFiles[kCreatureShapeCount]{ "horse_hoof", "cloven_hoof", "paw", "bird_claw" };
+	inline constexpr std::size_t kCreatureShapeCount = 5;  // kHorseHoof .. kTrollFoot: square textures
+	inline constexpr const char* kCreatureShapeFiles[kCreatureShapeCount]{ "horse_hoof", "cloven_hoof", "paw", "bird_claw", "troll_foot" };
 
 	// Which footstep events count, and which foot they mean.
 	enum class Tags : std::uint8_t
@@ -37,7 +36,7 @@ namespace Creatures
 	{
 		const char* skeleton;  // lowercase fragment of the race's skeleton path
 		Shape       shape;
-		float       size;      // print length relative to the player's setting (height 1, scale 1)
+		float       size;      // print size relative to the player's footprint length (race height 1, scale 1)
 		const char* feet[2];   // left, right foot bones (front feet for four legs)
 		Tags        tags;
 		Puff        puff;
