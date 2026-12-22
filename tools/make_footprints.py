@@ -10,7 +10,8 @@ If a depth PNG is missing (or --regenerate is given) it is generated procedurall
 (any size, but keep the 1:2 width:height aspect) and re-run this script.
 
 Outputs:
-    data/Textures/SimpleFootprints/{barefoot,footwear}_{snow,earth}_{l,r}.dds   diffuse (darkening + depth cues)
+    data/Textures/SimpleFootprints/barefoot_{l,r}.dds                   diffuse, one look for every surface
+    data/Textures/SimpleFootprints/footwear_{surface}_{l,r}.dds         diffuse per surface (see LOOKS)
     data/Textures/SimpleFootprints/{barefoot,footwear}_{l,r}_n.dds              normal map from depth
     textures_src/preview.png                                          trails on snow / dirt / sand
 
@@ -35,15 +36,19 @@ KINDS = ("barefoot", "footwear")
 TINT = (4, 4, 5)
 MAX_ALPHA = {"barefoot": 0.30, "footwear": 0.27}
 
-# Two looks per print, from the same depth map. Depth cues without a parallax shader:
+# Depth cues without a parallax shader (same for every look):
 #   floor - darkening of the bottom of the print
 #   wall  - extra darkening just inside the edge (the dent's walls are in shade): reads as depth, not as a stain
-#   lip   - faint lightening just outside the edge (pushed-up material)
-# "snow" is the approved snow look; "earth" (dirt, sand, mud, gravel, grass, ash) is much stronger, because a
-# soft print disappears into those busy, mid-tone ground textures.
-SURFACES = {
-    "snow": dict(scale=1.0, floor=0.80, wall=0.55, lip=0.10),
-    "earth": dict(scale=2.0, floor=0.80, wall=0.60, lip=0.07),
+#   lip   - lightening just outside the edge (pushed-up material), uneven in width and strength so it never
+#           reads as an outline
+FLOOR, WALL, LIP = 0.80, 0.55, 0.10
+
+# Looks: strength multiplier per ground surface (1.0 = the snow look). Barefoot prints are never boosted (one look
+# for every surface); footwear prints get stronger on busy, mid-tone ground where a soft print would vanish.
+# Names must match the plugin's Settings::Surface order (snow, mud, dirt, sand, gravel, grass, ash).
+LOOKS = {
+    "barefoot": {"all": 1.0},
+    "footwear": {"snow": 1.0, "mud": 2.2, "dirt": 1.6, "sand": 2.4, "gravel": 1.7, "grass": 1.2, "ash": 1.8},
 }
 NORMAL_STRENGTH = 1.4
 
@@ -179,20 +184,29 @@ def load_or_make_depth(kind, regenerate):
 # Texture building
 # ---------------------------------------------------------------------------------------------------------------
 
-def make_diffuse(depth, kind, surface):
-    look = SURFACES[surface]
+def make_diffuse(depth, kind, strength, seed):
     d = np.clip(depth, 0, 1)
+    _, v = grid()
     soft = gaussian_blur(d, 2.0)
     gy, gx = np.gradient(soft)
     edge = np.sqrt(gx ** 2 + gy ** 2)
     edge /= max(edge.max(), 1e-6)
     wall = edge * np.clip(d * 3.0, 0, 1)                         # inside half of the edge band only
-    dark = MAX_ALPHA[kind] * look["scale"] * (look["floor"] * d ** 1.15 + look["wall"] * wall)
+    wall *= np.clip(0.8 + 0.6 * value_noise(seed + 2, 3), 0.4, 1.3)
+    dark = MAX_ALPHA[kind] * strength * (FLOOR * d ** 1.15 + WALL * wall)
 
-    halo = gaussian_blur(d, 7.0) - d                              # positive just outside the print
-    lip = np.clip(halo, 0, None) * np.clip(1 - d * 4, 0, 1)
-    lip /= max(lip.max(), 1e-6)
-    light = look["lip"] * lip
+    # Lip: blend a tight and a wide halo with a noise mask (uneven width), then vary its strength along the
+    # outline with more noise, plus a little extra ridge at the toe from pushing off.
+    def halo(sigma):
+        h = np.clip(gaussian_blur(d, sigma) - d, 0, None)
+        return h / max(h.max(), 1e-6)
+    width_mix = np.clip(0.5 + 1.4 * value_noise(seed, 3), 0, 1)
+    lip = (halo(3.5) * (1 - width_mix) + halo(9.0) * width_mix) * np.clip(1 - d * 4, 0, 1)
+    contrast = np.clip(0.55 + 1.3 * value_noise(seed + 1, 3), 0.1, 1.5)
+    toe_ridge = 1.0 + 0.45 * np.exp(-(((v - 0.72) / 0.22) ** 2))
+    lip *= contrast * toe_ridge
+    lip /= max(np.percentile(lip, 99.5), 1e-6)                    # keep the overall strength where it was
+    light = LIP * np.clip(lip, 0, 1.5)
 
     # One colour per texel: lighten (white) where the lip wins, darken (near-black) elsewhere.
     signed = light - dark
@@ -272,7 +286,8 @@ def composite(bg, diffuse, normal, x, y):
     return bg
 
 
-PREVIEW_SURFACE = {"snow": "snow", "dirt": "earth", "sand": "earth"}
+def look_for(kind, ground):
+    return ground if ground in LOOKS[kind] else "all"
 
 
 def make_preview(textures):
@@ -287,7 +302,7 @@ def make_preview(textures):
             tile = ground_tile(gcolor, tile_w, tile_h, seed=gi * 10 + col)
             for step in range(4):
                 side = "l" if step % 2 == 0 else "r"
-                diffuse, normal = textures[kind, PREVIEW_SURFACE[gname], side]
+                diffuse, normal = textures[kind, look_for(kind, gname), side]
                 diff = np.dstack([
                     np.asarray(Image.fromarray(diffuse[..., :3].astype(np.uint8), "RGB").resize((pw, ph), Image.LANCZOS), dtype=np.float64),
                     np.asarray(Image.fromarray(diffuse[..., 3].astype(np.uint8), "L").resize((pw, ph), Image.LANCZOS), dtype=np.float64)])
@@ -318,16 +333,17 @@ def main():
         old.unlink()  # drop textures from earlier layouts
     textures = {}
     written = 0
-    for kind in KINDS:
+    for ki, kind in enumerate(KINDS):
         depth_r = load_or_make_depth(kind, regenerate)
         for side, depth in (("r", depth_r), ("l", depth_r[:, ::-1])):
             normal = make_normal(depth)
             write_dds(OUT / f"{kind}_{side}_n.dds", normal)
             written += 1
-            for surface in SURFACES:
-                diffuse = make_diffuse(depth, kind, surface)
-                write_dds(OUT / f"{kind}_{surface}_{side}.dds", diffuse)
-                textures[kind, surface, side] = (diffuse, normal)
+            for look, strength in LOOKS[kind].items():
+                diffuse = make_diffuse(depth, kind, strength, seed=101 + ki * 10)
+                name = f"{kind}_{side}.dds" if look == "all" else f"{kind}_{look}_{side}.dds"
+                write_dds(OUT / name, diffuse)
+                textures[kind, look, side] = (diffuse, normal)
                 written += 1
     print(f"wrote {written} DDS files to {OUT.relative_to(ROOT)}")
     make_preview(textures)

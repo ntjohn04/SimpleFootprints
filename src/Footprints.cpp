@@ -26,15 +26,8 @@ namespace Footprints
 			kFootwear
 		};
 
-		// Surface look of a print: "snow" keeps the subtle snow look, "earth" (dirt, sand, mud, gravel, grass, ash) is
-		// much stronger, because a soft print disappears into those busy, mid-tone ground textures.
-		enum Look : std::uint8_t
-		{
-			kSnowLook,
-			kEarthLook,
-			kLookCount
-		};
-
+		// Looks: barefoot prints have one look for every surface; footwear prints have one per soft surface
+		// (Settings::Surface order), stronger on busy mid-tone ground. See tools/make_footprints.py LOOKS.
 		// One look of one print: texture set -> impact (the decal).
 		struct Variant
 		{
@@ -47,33 +40,47 @@ namespace Footprints
 		// One print (kind x foot): its looks, plus impact data sets mapping materials to the right look.
 		struct Print
 		{
-			std::string                     normal;
-			std::array<Variant, kLookCount> looks;
+			std::string          normal;
+			std::vector<Variant> looks;
 			RE::BGSImpactDataSet*           soft{ nullptr };  // enabled soft materials -> snow / earth look
 			RE::BGSImpactDataSet*           all{ nullptr };   // every material -> snow / earth look (debug buttons)
 		};
 
-		Print MakePrint(std::string_view a_kind, std::string_view a_side)
+		Print MakePrint(std::string_view a_kind, std::string_view a_side, bool a_perSurface)
 		{
-			const auto base = "SimpleFootprints\\"s + std::string(a_kind);
+			const auto base = "SimpleFootprints\\"s + std::string(a_kind) + "_";
+			const auto side = std::string(a_side) + ".dds";
 			Print print;
-			print.normal = base + "_" + std::string(a_side) + "_n.dds";
-			print.looks[kSnowLook].diffuse = base + "_snow_" + std::string(a_side) + ".dds";
-			print.looks[kEarthLook].diffuse = base + "_earth_" + std::string(a_side) + ".dds";
+			print.normal = base + std::string(a_side) + "_n.dds";
+			if (a_perSurface) {
+				for (const auto& info : Settings::kSurfaceInfo) {
+					std::string surface = info.label;
+					std::transform(surface.begin(), surface.end(), surface.begin(), [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+					print.looks.push_back({ base + surface + "_" + side });
+				}
+			} else {
+				print.looks.push_back({ base + side });
+			}
 			return print;
 		}
 
 		// [kind][foot]. Verified in game: each foot needs the texture generated for the opposite side (whether the
 		// projection or the generator's side convention is the cause doesn't matter, this pairing looks right).
 		std::array<std::array<Print, 2>, 2> g_prints{ {
-			{ MakePrint("barefoot", "r"), MakePrint("barefoot", "l") },
-			{ MakePrint("footwear", "r"), MakePrint("footwear", "l") },
+			{ MakePrint("barefoot", "r", false), MakePrint("barefoot", "l", false) },
+			{ MakePrint("footwear", "r", true), MakePrint("footwear", "l", true) },
 		} };
 
-		Look LookFor(RE::MATERIAL_ID a_material)
+		// Which of a print's looks a material uses. Hard materials (only in the debug "all" sets) use dirt's.
+		const Variant& LookFor(const Print& a_print, RE::MATERIAL_ID a_material)
 		{
-			return a_material == RE::MATERIAL_ID::kSnow || a_material == RE::MATERIAL_ID::kSnowStairs ? kSnowLook : kEarthLook;
+			if (a_print.looks.size() == 1) {
+				return a_print.looks.front();
+			}
+			const auto surface = Classify(a_material).value_or(Settings::Surface::Dirt);
+			return a_print.looks[static_cast<std::size_t>(surface)];
 		}
+
 		constexpr float kWidthRatio = 0.5f;  // textures are 1:2 (width:length)
 
 		constexpr const char* kFootNodeNames[2]{ "NPC L Foot [Lft ]", "NPC R Foot [Rft ]" };
@@ -403,7 +410,7 @@ namespace Footprints
 						continue;
 					}
 				}
-				if (const auto impact = a_print.looks[LookFor(type->materialID)].impact) {
+				if (const auto impact = LookFor(a_print, type->materialID).impact) {
 					a_set->impactMap.insert_or_assign(type, impact);
 				}
 			}
@@ -459,7 +466,7 @@ namespace Footprints
 					FillSet(print.all, print, false);
 				}
 			}
-			const auto& d = g_prints[0][0].looks[kSnowLook].impact->dData.data;
+			const auto& d = g_prints[0][0].looks.front().impact->dData.data;
 			logger::info("Footprint decals: depth={} flags={:02X}", d.depth, static_cast<std::uint8_t>(d.flags));
 			RefreshSurfaces();
 			return true;
