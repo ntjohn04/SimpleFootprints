@@ -33,33 +33,15 @@ namespace UI
 			return false;
 		}
 
-		bool SliderSetting(const char* a_label, std::atomic<float>& a_value, float a_min, float a_max, const char* a_format)
+		void SliderSetting(const char* a_label, std::atomic<float>& a_value, float a_min, float a_max, const char* a_format)
 		{
 			float v = a_value;
 			if (ImGui::SliderFloat(a_label, &v, a_min, a_max, a_format)) {
 				a_value = v;
 			}
-			const bool released = ImGui::IsItemDeactivatedAfterEdit();
-			if (released) {
+			if (ImGui::IsItemDeactivatedAfterEdit()) {
 				Settings::Save();
 			}
-			return released;
-		}
-
-		// Colour picker for one puff surface (0-255 in the INI). The framework's ColorEdit3 wrapper passes col[3] by
-		// value instead of the pointer and crashes; ColorEdit4 is wrapped correctly (alpha hidden).
-		bool PuffColor(std::size_t a_surface)
-		{
-			auto& stored = Settings::puffColor[a_surface];
-			float rgba[4]{ stored[0] / 255.0f, stored[1] / 255.0f, stored[2] / 255.0f, 1.0f };
-			const auto label = std::format("{} puff colour", Settings::kPuffSurfaceLabels[a_surface]);
-			if (ImGui::ColorEdit4(label.c_str(), rgba, ImGuiColorEditFlags_NoAlpha)) {
-				for (std::size_t c = 0; c < 3; ++c) {
-					stored[c] = static_cast<int>(std::lround(std::clamp(rgba[c], 0.0f, 1.0f) * 255.0f));
-				}
-				return true;
-			}
-			return false;
 		}
 
 		void __stdcall Render()
@@ -91,21 +73,6 @@ namespace UI
 			Checkbox("Landing puff", Settings::landingPuff);
 			ImGui::SetItemTooltip("A bigger puff when you land from a jump.");
 
-			if (SliderSetting("Puff strength", Settings::puffStrength, 0.0f, Settings::kMaxPuffStrength, "%.2f")) {
-				Particles::LookChanged();
-			}
-			ImGui::SetItemTooltip("Opacity of the puffs. Raise it if your lighting or textures make them hard to see.");
-			// Colours apply once a pick is finished (not on every drag step): each change writes a fresh set of puff files.
-			static bool colorEdited = false;
-			for (std::size_t i = 0; i < Settings::kPuffSurfaceCount; ++i) {
-				colorEdited |= PuffColor(i);
-			}
-			if (colorEdited && !ImGui::IsAnyItemActive()) {
-				colorEdited = false;
-				Settings::Save();
-				Particles::LookChanged();
-			}
-
 			ImGui::SeparatorText("Status");
 			const auto stats = Footprints::GetStats();
 			const auto material = RE::MaterialIDToString(stats.lastMaterial);
@@ -127,7 +94,6 @@ namespace UI
 				Settings::ApplyLogLevel();
 				Footprints::RefreshSurfaces();
 				Particles::RefreshSurfaces();
-				Particles::LookChanged();
 			}
 		}
 	}

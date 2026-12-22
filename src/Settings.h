@@ -52,14 +52,11 @@ namespace Settings
 	inline std::atomic<bool>  verboseLog{ Defaults::verboseLog };
 	inline std::array<std::atomic<bool>, kSurfaceCount> surfaceOn{};
 
-	// Footstep puffs (snow and ash only; order of PuffData::kSurfaces).
+	// Footstep puffs (snow and ash only; order of PuffData::kSurfaces). Their look is baked by tools/make_puff.py.
 	inline constexpr std::size_t kPuffSurfaceCount = std::size(PuffData::kSurfaces);
 	inline constexpr const char* kPuffSurfaceLabels[kPuffSurfaceCount]{ "Snow", "Ash" };
-	inline std::array<std::atomic<bool>, kPuffSurfaceCount>                      puffOn{};
-	inline std::atomic<bool>                                                     landingPuff{ Defaults::landingPuff };
-	inline std::atomic<float>                                                    puffStrength{ PuffData::kDefaultStrength };
-	inline std::array<std::array<std::atomic<int>, 3>, kPuffSurfaceCount>        puffColor{};  // 0-255
-	inline constexpr float                                                       kMaxPuffStrength = 2.5f;
+	inline std::array<std::atomic<bool>, kPuffSurfaceCount> puffOn{};
+	inline std::atomic<bool>                                landingPuff{ Defaults::landingPuff };
 
 	inline constexpr float kMinSize = 4.0f;
 	inline constexpr float kMaxSize = 64.0f;

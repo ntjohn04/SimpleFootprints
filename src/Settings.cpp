@@ -1,7 +1,6 @@
 #include "Settings.h"
 
 #include <fstream>
-#include <sstream>
 
 namespace Settings
 {
@@ -24,29 +23,15 @@ namespace Settings
 			return v == "1" || v == "true" || v == "True" || v == "TRUE";
 		}
 
-		// bPuff<Surface> or s<Surface>PuffColor -> (puff surface index, is colour).
-		std::optional<std::pair<std::size_t, bool>> PuffKey(const std::string& a_key)
+		// bPuff<Surface> -> puff surface index.
+		std::optional<std::size_t> PuffKey(const std::string& a_key)
 		{
 			for (std::size_t i = 0; i < kPuffSurfaceCount; ++i) {
-				const std::string label = kPuffSurfaceLabels[i];
-				if (a_key == "bPuff" + label) {
-					return std::pair{ i, false };
-				}
-				if (a_key == "s" + label + "PuffColor") {
-					return std::pair{ i, true };
+				if (a_key == "bPuff" + std::string(kPuffSurfaceLabels[i])) {
+					return i;
 				}
 			}
 			return std::nullopt;
-		}
-
-		// "r, g, b" (0-255).
-		void ParseColor(const std::string& a_value, std::array<std::atomic<int>, 3>& a_color)
-		{
-			std::stringstream ss(a_value);
-			std::string       part;
-			for (std::size_t c = 0; c < 3 && std::getline(ss, part, ','); ++c) {
-				a_color[c] = std::clamp(std::stoi(Trim(part)), 0, 255);
-			}
 		}
 	}
 
@@ -89,15 +74,8 @@ namespace Settings
 					verboseLog = ParseBool(value);
 				} else if (key == "bLandingPuff") {
 					landingPuff = ParseBool(value);
-				} else if (key == "fPuffStrength") {
-					puffStrength = std::clamp(std::stof(value), 0.0f, kMaxPuffStrength);
 				} else if (const auto puff = PuffKey(key)) {
-					const auto& [index, isColor] = *puff;
-					if (isColor) {
-						ParseColor(value, puffColor[index]);
-					} else {
-						puffOn[index] = ParseBool(value);
-					}
+					puffOn[*puff] = ParseBool(value);
 				} else {
 					for (std::size_t i = 0; i < kSurfaceCount; ++i) {
 						if (key == kSurfaceInfo[i].iniKey) {
@@ -151,14 +129,7 @@ namespace Settings
 			out << "bPuff" << kPuffSurfaceLabels[i] << " = " << (puffOn[i] ? 1 : 0) << "\n";
 		}
 		out << "; A bigger puff when landing from a jump.\n"
-			<< "bLandingPuff = " << (landingPuff ? 1 : 0) << "\n"
-			<< "; Opacity multiplier (0-" << kMaxPuffStrength << "), for lighting or texture mods that make puffs too faint or strong.\n"
-			<< "fPuffStrength = " << puffStrength.load() << "\n"
-			<< "; Puff colours, red, green, blue (0-255). Scene lighting tints them further (darker and bluer at night).\n";
-		for (std::size_t i = 0; i < kPuffSurfaceCount; ++i) {
-			out << "s" << kPuffSurfaceLabels[i] << "PuffColor = " << puffColor[i][0].load() << ", " << puffColor[i][1].load() << ", "
-				<< puffColor[i][2].load() << "\n";
-		}
+			<< "bLandingPuff = " << (landingPuff ? 1 : 0) << "\n";
 	}
 
 	void ResetToDefaults()
@@ -172,12 +143,8 @@ namespace Settings
 			surfaceOn[i] = kSurfaceInfo[i].defaultOn;
 		}
 		landingPuff = Defaults::landingPuff;
-		puffStrength = PuffData::kDefaultStrength;
-		for (std::size_t i = 0; i < kPuffSurfaceCount; ++i) {
-			puffOn[i] = true;
-			for (std::size_t c = 0; c < 3; ++c) {
-				puffColor[i][c] = PuffData::kSurfaces[i].color[c];
-			}
+		for (auto& on : puffOn) {
+			on = true;
 		}
 	}
 
