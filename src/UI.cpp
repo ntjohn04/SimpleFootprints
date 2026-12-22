@@ -77,6 +77,11 @@ namespace UI
 			if (ImGui::Button("Preview spacing")) {
 				Footprints::PlaceSpacingPreview();
 			}
+			ImGui::SameLine();
+			if (ImGui::Button("Clear footprints")) {
+				Footprints::ClearAll();
+			}
+			ImGui::SetItemTooltip("Removes every footprint currently in the world (when the menu closes).");
 			ImGui::SetItemTooltip("Stamps a print under your right foot and another 'Minimum spacing' straight ahead.");
 
 			const auto stats = Footprints::GetStats();
@@ -96,14 +101,16 @@ namespace UI
 					Particles::enabled = on;
 				}
 				ImGui::SameLine();
+				bool labSave = false;  // method, orientation, tilt and aim are saved with the profiles
 				float aim = Particles::aimOffset;
 				ImGui::SetNextItemWidth(160.0f);
 				if (ImGui::SliderFloat("Aim offset", &aim, -180.0f, 180.0f, "%.0f deg")) {
 					Particles::aimOffset = aim;
 				}
-				ImGui::SetItemTooltip("Turns every puff. If puffs don't go straight behind you, find the value that fixes it\nand tell me (0 = my calculation). Not saved.");
+				labSave |= ImGui::IsItemDeactivatedAfterEdit();
+				ImGui::SetItemTooltip("Turns every puff. If puffs don't go straight behind you, find the value that fixes it\nand tell me (0 = my calculation).");
 
-				// How puffs are spawned (debug, not saved).
+				// How puffs are spawned.
 				static constexpr const char* kMethods[]{ "Impact (engine route)", "Direct" };
 				static constexpr const char* kOrients[]{ "Surface normal", "Projectile vector", "Reflected" };
 				const auto Pick = [](const char* a_label, const char* const* a_names, int a_count, int a_current, float a_width) {
@@ -119,18 +126,26 @@ namespace UI
 					}
 					return chosen;
 				};
-				Particles::method = static_cast<Particles::Method>(Pick("Method", kMethods, 2, static_cast<int>(Particles::method.load()), 180.0f));
-				ImGui::SetItemTooltip("Impact: plays the puff like the game plays arrow dust (many at once expected).\nDirect: the earlier spawn call. Not saved.");
+				const int method = Pick("Method", kMethods, 2, static_cast<int>(Particles::method.load()), 180.0f);
+				labSave |= method != static_cast<int>(Particles::method.load());
+				Particles::method = static_cast<Particles::Method>(method);
+				ImGui::SetItemTooltip("Impact: plays the puff like the game plays arrow dust.\nDirect: the earlier spawn call.");
 				if (Particles::method == Particles::Method::Impact) {
 					ImGui::SameLine();
-					Particles::orientation = Pick("Orientation", kOrients, 3, Particles::orientation.load(), 150.0f);
-					ImGui::SetItemTooltip("How the engine turns the impact's puff. Projectile vector follows the pick ray,\nwhich leans backwards by Back tilt. Not saved.");
+					const int orient = Pick("Orientation", kOrients, 3, Particles::orientation.load(), 150.0f);
+					labSave |= orient != Particles::orientation.load();
+					Particles::orientation = orient;
+					ImGui::SetItemTooltip("How the engine turns the impact's puff. Projectile vector follows the pick ray,\nwhich leans backwards by Back tilt.");
 					ImGui::SameLine();
 					float tilt = Particles::backTilt;
 					ImGui::SetNextItemWidth(120.0f);
 					if (ImGui::SliderFloat("Back tilt", &tilt, 0.0f, 2.0f, "%.2f")) {
 						Particles::backTilt = tilt;
 					}
+					labSave |= ImGui::IsItemDeactivatedAfterEdit();
+				}
+				if (labSave) {
+					Particles::Save();
 				}
 
 				static bool followGround = true;
@@ -161,21 +176,50 @@ namespace UI
 					released |= ImGui::IsItemDeactivatedAfterEdit();
 				};
 				track(ImGui::Checkbox("Puffs on this surface", &p.enabled));
-				track(ImGui::SliderInt("Count", &p.count, 1, 6));
-				ImGui::SetItemTooltip("Puffs per step.");
-				track(ImGui::SliderFloat("Speed", &p.speed, 0.0f, 60.0f, "%.1f"));
-				track(ImGui::SliderFloat("Speed variation", &p.speedVariation, 0.0f, 30.0f, "%.1f"));
-				track(ImGui::SliderFloat("Up angle", &p.upAngle, 0.0f, 90.0f, "%.0f deg"));
+				// Two sliders (min, max) on one row; dragging one past the other pushes it along.
+				const auto range = [&](const char* a_label, auto& a_min, auto& a_max, auto a_lo, auto a_hi, const char* a_format) {
+					ImGui::PushID(a_label);
+					const float width = (ImGui::CalcItemWidth() - 8.0f) * 0.5f;
+					ImGui::SetNextItemWidth(width);
+					bool edited = false;
+					if constexpr (std::is_same_v<std::remove_cvref_t<decltype(a_min)>, int>) {
+						edited = ImGui::SliderInt("##min", &a_min, a_lo, a_hi, a_format);
+					} else {
+						edited = ImGui::SliderFloat("##min", &a_min, a_lo, a_hi, a_format);
+					}
+					released |= ImGui::IsItemDeactivatedAfterEdit();
+					if (edited && a_min > a_max) {
+						a_max = a_min;
+					}
+					ImGui::SameLine(0.0f, 8.0f);
+					ImGui::SetNextItemWidth(width);
+					bool editedMax = false;
+					if constexpr (std::is_same_v<std::remove_cvref_t<decltype(a_max)>, int>) {
+						editedMax = ImGui::SliderInt("##max", &a_max, a_lo, a_hi, a_format);
+					} else {
+						editedMax = ImGui::SliderFloat("##max", &a_max, a_lo, a_hi, a_format);
+					}
+					released |= ImGui::IsItemDeactivatedAfterEdit();
+					if (editedMax && a_max < a_min) {
+						a_min = a_max;
+					}
+					ImGui::SameLine();
+					ImGui::TextUnformatted(a_label);
+					ImGui::PopID();
+					changed |= edited || editedMax;
+				};
+				ImGui::TextDisabled("Ranges are min | max. Ctrl+click a slider to type a value.");
+				range("Count", p.countMin, p.countMax, 1, 6, "%d");
+				ImGui::SetItemTooltip("Particles per puff, picked per step.");
+				range("Speed", p.speed.min, p.speed.max, 0.0f, 150.0f, "%.1f");
+				range("Up angle", p.upAngle.min, p.upAngle.max, 0.0f, 90.0f, "%.0f deg");
 				ImGui::SetItemTooltip("0 = skims along the ground, 90 = straight up.");
-				track(ImGui::SliderFloat("Up variation", &p.upVariation, 0.0f, 45.0f, "%.0f deg"));
 				track(ImGui::SliderFloat("Spread", &p.spread, 0.0f, 180.0f, "%.0f deg"));
 				ImGui::SetItemTooltip("Degrees either side of straight behind you. 180 = all around.");
 				track(ImGui::SliderFloat("Yaw jitter", &p.yawJitter, 0.0f, 60.0f, "%.0f deg"));
 				ImGui::SetItemTooltip("Random turn of the whole puff per step.");
-				track(ImGui::SliderFloat("Size", &p.size, 2.0f, 40.0f, "%.1f"));
-				track(ImGui::SliderFloat("Size variation", &p.sizeVariation, 0.0f, 15.0f, "%.1f"));
-				track(ImGui::SliderFloat("Life", &p.life, 0.2f, 4.0f, "%.2f s"));
-				track(ImGui::SliderFloat("Life variation", &p.lifeVariation, 0.0f, 1.5f, "%.2f s"));
+				range("Size", p.size.min, p.size.max, 2.0f, 150.0f, "%.1f");
+				range("Life", p.life.min, p.life.max, 0.2f, 6.0f, "%.2f s");
 				track(ImGui::SliderFloat("Hold", &p.hold, 0.0f, 0.9f, "%.2f"));
 				ImGui::SetItemTooltip("Part of the life spent fully visible before fading out.\n0 = starts fading immediately.");
 				{
@@ -191,7 +235,8 @@ namespace UI
 					}
 					track(changed);
 				}
-				track(ImGui::SliderFloat("Opacity", &p.opacity, 0.05f, 1.0f, "%.2f"));
+				range("Opacity", p.opacity.min, p.opacity.max, 0.05f, 1.0f, "%.2f");
+				ImGui::SetItemTooltip("Picked per step.");
 
 				if (ImGui::Button("Puff now")) {
 					Particles::PuffNow(static_cast<Settings::Surface>(surfaceIndex));

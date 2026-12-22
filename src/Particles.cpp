@@ -8,6 +8,7 @@
 #include <filesystem>
 #include <mutex>
 #include <fstream>
+#include <map>
 #include <numbers>
 #include <random>
 
@@ -92,27 +93,45 @@ namespace Particles
 			}
 		}
 
-		// A copy of puff_raw.nif with a_profile written in. The emitter's planar angle stays 0 (its local +X): the
-		// direction comes from rotating the whole effect when it is placed.
-		std::vector<char> Patched(const Profile& p)
+		// A copy of puff_raw.nif with a_profile written in, using a_count particles at a_opacity (picked per copy).
+		// The emitter's planar angle stays 0 (its local +X): the direction comes from how the puff is placed.
+		std::vector<char> Patched(const Profile& p, int a_count, float a_opacity)
 		{
 			auto bytes = g_raw;
 			Put(bytes, PuffLayout::kEmitter, {
-				p.speed, p.speedVariation,
-				Rad(90.0f - p.upAngle), Rad(p.upVariation),  // declination is measured from straight up
+				p.speed.Mid(), p.speed.Half(),
+				Rad(90.0f - p.upAngle.Mid()), Rad(p.upAngle.Half()),  // declination is measured from straight up
 				0.0f, Rad(p.spread),
 			});
-			Put(bytes, PuffLayout::kEmitter + 40, { p.size, p.sizeVariation, p.life, p.lifeVariation });
+			Put(bytes, PuffLayout::kEmitter + 40, { p.size.Mid(), p.size.Half(), p.life.Mid(), p.life.Half() });
 			const auto& c = p.color;
 			// Colour 2 (full opacity) until "hold", then fading to colour 3 (transparent) at death.
 			Put(bytes, PuffLayout::kColorModifier + 8, { 0.0f, 0.0f, std::clamp(p.hold, 0.0f, 0.95f), 1.0f });
 			Put(bytes, PuffLayout::kColorModifier + 24, {
 				c[0], c[1], c[2], 0.0f,
-				c[0], c[1], c[2], p.opacity,
+				c[0], c[1], c[2], a_opacity,
 				std::min(c[0] * 1.08f, 1.0f), std::min(c[1] * 1.08f, 1.0f), std::min(c[2] * 1.08f, 1.0f), 0.0f,
 			});
-			Put(bytes, PuffLayout::kBirthRate, { (static_cast<float>(p.count) + 0.5f) / kEmitDuration });
+			Put(bytes, PuffLayout::kBirthRate, { (static_cast<float>(a_count) + 0.5f) / kEmitDuration });
 			return bytes;
+		}
+
+		// Count and opacity for each model copy: spread evenly over their ranges, in shuffled order.
+		std::vector<std::pair<int, float>> PerCopy(const Profile& p, std::size_t a_copies)
+		{
+			std::vector<std::pair<int, float>> picks;
+			for (std::size_t i = 0; i < a_copies; ++i) {
+				const float t = a_copies > 1 ? static_cast<float>(i) / static_cast<float>(a_copies - 1) : 0.5f;
+				const int   count = static_cast<int>(std::lround(p.countMin + t * (p.countMax - p.countMin)));
+				picks.emplace_back(count, 0.0f);
+			}
+			std::ranges::shuffle(picks, g_rng);
+			for (std::size_t i = 0; i < a_copies; ++i) {
+				const float t = a_copies > 1 ? static_cast<float>(i) / static_cast<float>(a_copies - 1) : 0.5f;
+				picks[i].second = p.opacity.min + t * (p.opacity.max - p.opacity.min);
+			}
+			std::ranges::shuffle(picks, g_rng);  // independent of the count order
+			return picks;
 		}
 
 		// The game only loads model files that existed when it started (files created later are never found), so the
@@ -140,8 +159,10 @@ namespace Particles
 				if (!LoadRaw()) {
 					return nullptr;
 				}
-				const auto bytes = Patched(profile);
-				for (auto& path : model.paths) {
+				const auto picks = PerCopy(profile, model.paths.size());
+				for (std::size_t copy = 0; copy < model.paths.size(); ++copy) {
+					auto&             path = model.paths[copy];
+					const auto        bytes = Patched(profile, picks[copy].first, picks[copy].second);
 					const std::size_t slot = nextSlot++ % PuffLayout::kLabSlots;
 					const auto        file = std::format("{}/slot_{:03}.nif", kLabFolder, slot);
 					std::ofstream     out(file, std::ios::binary | std::ios::trunc);
@@ -282,7 +303,7 @@ namespace Particles
 				return;
 			}
 			const auto& profile = g_profiles[static_cast<std::size_t>(a_surface)];
-			const float lifetime = profile.life + profile.lifeVariation + 0.5f;
+			const float lifetime = profile.life.max + 0.5f;
 			const auto  label = std::format("{} {}", SurfaceName(a_surface), a_reason);
 			std::uniform_real_distribution<float> jitter(-profile.yawJitter, profile.yawJitter);
 			const float heading = a_actor->GetAngleZ() + Rad(aimOffset + jitter(g_rng));
@@ -330,72 +351,97 @@ namespace Particles
 
 		void WriteProfile(std::ofstream& a_out, const char* a_section, const Profile& p)
 		{
+			const auto range = [&](const char* a_key, const Range& a_range) {
+				a_out << "f" << a_key << "Min = " << a_range.min << "\nf" << a_key << "Max = " << a_range.max << "\n";
+			};
 			a_out << "[" << a_section << "]\n"
 				  << "bEnabled = " << (p.enabled ? 1 : 0) << "\n"
-				  << "iCount = " << p.count << "\n"
-				  << "fSpeed = " << p.speed << "\nfSpeedVariation = " << p.speedVariation << "\n"
-				  << "fUpAngle = " << p.upAngle << "\nfUpVariation = " << p.upVariation << "\n"
-				  << "fSpread = " << p.spread << "\n"
-				  << "fSize = " << p.size << "\nfSizeVariation = " << p.sizeVariation << "\n"
-				  << "fLife = " << p.life << "\nfLifeVariation = " << p.lifeVariation << "\n"
-				  << "fHold = " << p.hold << "\n"
-				  << "fRed = " << p.color[0] << "\nfGreen = " << p.color[1] << "\nfBlue = " << p.color[2] << "\n"
-				  << "fOpacity = " << p.opacity << "\n"
-				  << "fYawJitter = " << p.yawJitter << "\n\n";
+				  << "iCountMin = " << p.countMin << "\niCountMax = " << p.countMax << "\n";
+			range("Speed", p.speed);
+			range("UpAngle", p.upAngle);
+			a_out << "fSpread = " << p.spread << "\n";
+			range("Size", p.size);
+			range("Life", p.life);
+			a_out << "fHold = " << p.hold << "\n"
+				  << "fRed = " << p.color[0] << "\nfGreen = " << p.color[1] << "\nfBlue = " << p.color[2] << "\n";
+			range("Opacity", p.opacity);
+			a_out << "fYawJitter = " << p.yawJitter << "\n\n";
 		}
 
-		void ReadValue(Profile& p, const std::string& a_key, const std::string& a_value)
+		// Builds a profile from one INI section. Also reads the older value + variation keys (centre +- variation).
+		void ReadProfile(Profile& p, const std::map<std::string, float>& a_values)
 		{
-			const float v = std::stof(a_value);
-			if (a_key == "bEnabled") p.enabled = v != 0.0f;
-			else if (a_key == "iCount") p.count = std::clamp(static_cast<int>(v), 1, 6);
-			else if (a_key == "fSpeed") p.speed = v;
-			else if (a_key == "fSpeedVariation") p.speedVariation = v;
-			else if (a_key == "fUpAngle") p.upAngle = v;
-			else if (a_key == "fUpVariation") p.upVariation = v;
-			else if (a_key == "fSpread") p.spread = v;
-			else if (a_key == "fSize") p.size = v;
-			else if (a_key == "fSizeVariation") p.sizeVariation = v;
-			else if (a_key == "fLife") p.life = v;
-			else if (a_key == "fLifeVariation") p.lifeVariation = v;
-			else if (a_key == "fHold") p.hold = v;
-			else if (a_key == "fRed") p.color[0] = v;
-			else if (a_key == "fGreen") p.color[1] = v;
-			else if (a_key == "fBlue") p.color[2] = v;
-			else if (a_key == "fOpacity") p.opacity = v;
-			else if (a_key == "fYawJitter") p.yawJitter = v;
+			const auto get = [&](const char* a_key) -> std::optional<float> {
+				const auto it = a_values.find(a_key);
+				return it == a_values.end() ? std::nullopt : std::optional<float>(it->second);
+			};
+			const auto range = [&](Range& a_range, const char* a_name, const char* a_oldValue, const char* a_oldVariation) {
+				const std::string name = a_name;
+				if (const auto lo = get(("f" + name + "Min").c_str())) {
+					a_range.min = *lo;
+				}
+				if (const auto hi = get(("f" + name + "Max").c_str())) {
+					a_range.max = *hi;
+				}
+				if (const auto old = get(a_oldValue)) {
+					const float variation = a_oldVariation ? get(a_oldVariation).value_or(0.0f) : 0.0f;
+					a_range = { *old - variation, *old + variation };
+				}
+				if (a_range.min > a_range.max) {
+					std::swap(a_range.min, a_range.max);
+				}
+			};
+			if (const auto v = get("bEnabled")) p.enabled = *v != 0.0f;
+			if (const auto v = get("iCount")) p.countMin = p.countMax = static_cast<int>(*v);
+			if (const auto v = get("iCountMin")) p.countMin = static_cast<int>(*v);
+			if (const auto v = get("iCountMax")) p.countMax = static_cast<int>(*v);
+			p.countMin = std::clamp(p.countMin, 1, 6);
+			p.countMax = std::clamp(p.countMax, p.countMin, 6);
+			range(p.speed, "Speed", "fSpeed", "fSpeedVariation");
+			range(p.upAngle, "UpAngle", "fUpAngle", "fUpVariation");
+			range(p.size, "Size", "fSize", "fSizeVariation");
+			range(p.life, "Life", "fLife", "fLifeVariation");
+			range(p.opacity, "Opacity", "fOpacity", nullptr);
+			if (const auto v = get("fSpread")) p.spread = *v;
+			if (const auto v = get("fHold")) p.hold = *v;
+			if (const auto v = get("fRed")) p.color[0] = *v;
+			if (const auto v = get("fGreen")) p.color[1] = *v;
+			if (const auto v = get("fBlue")) p.color[2] = *v;
+			if (const auto v = get("fYawJitter")) p.yawJitter = *v;
+		}
+
+		void ReadLab(const std::map<std::string, float>& a_values)
+		{
+			for (const auto& [key, v] : a_values) {
+				if (key == "iMethod") method = v == 1.0f ? Method::Direct : Method::Impact;
+				else if (key == "iOrientation") orientation = std::clamp(static_cast<int>(v), 0, 2);
+				else if (key == "fBackTilt") backTilt = v;
+				else if (key == "fAimOffset") aimOffset = v;
+			}
 		}
 	}
 
 	Profile DefaultProfile(Settings::Surface a_surface)
 	{
-		Profile p;
+		// enabled, count min/max, speed, up angle, spread, size, life, hold, colour, opacity, yaw jitter
 		switch (a_surface) {
-		case Surface::Snow:  // kicked up behind into the air
-			p = { true, 3, 10.0f, 4.0f, 50.0f, 15.0f, 35.0f, 14.0f, 3.0f, 2.0f, 0.3f, 0.10f, { 0.86f, 0.89f, 0.93f }, 0.55f, 15.0f };
-			break;
+		case Surface::Snow:  // kicked up behind into the air (tuned in game)
+			return { true, 6, 6, { 30.0f, 90.0f }, { 10.0f, 10.0f }, 145.0f, { 40.0f, 120.0f }, { 1.0f, 3.0f }, 0.10f, { 0.858f, 0.919f, 1.0f }, { 0.45f, 0.45f }, 15.0f };
 		case Surface::Ash:
-			p = { true, 3, 10.0f, 4.0f, 50.0f, 15.0f, 35.0f, 14.0f, 3.0f, 2.4f, 0.3f, 0.10f, { 0.38f, 0.36f, 0.35f }, 0.60f, 15.0f };
-			break;
+			return { true, 3, 3, { 6.0f, 14.0f }, { 35.0f, 65.0f }, 35.0f, { 11.0f, 17.0f }, { 2.1f, 2.7f }, 0.10f, { 0.38f, 0.36f, 0.35f }, { 0.60f, 0.60f }, 15.0f };
 		case Surface::Dirt:  // small, quick, low puff that stays on the ground
-			p = { true, 2, 14.0f, 5.0f, 8.0f, 6.0f, 50.0f, 10.0f, 2.0f, 1.0f, 0.2f, 0.0f, { 0.42f, 0.37f, 0.31f }, 0.60f, 15.0f };
-			break;
+			return { true, 2, 2, { 9.0f, 19.0f }, { 2.0f, 14.0f }, 50.0f, { 8.0f, 12.0f }, { 0.8f, 1.2f }, 0.0f, { 0.42f, 0.37f, 0.31f }, { 0.60f, 0.60f }, 15.0f };
 		case Surface::Gravel:
-			p = { true, 2, 14.0f, 5.0f, 8.0f, 6.0f, 50.0f, 10.0f, 2.0f, 1.0f, 0.2f, 0.0f, { 0.45f, 0.43f, 0.40f }, 0.55f, 15.0f };
-			break;
+			return { true, 2, 2, { 9.0f, 19.0f }, { 2.0f, 14.0f }, 50.0f, { 8.0f, 12.0f }, { 0.8f, 1.2f }, 0.0f, { 0.45f, 0.43f, 0.40f }, { 0.55f, 0.55f }, 15.0f };
 		case Surface::Grass:
-			p = { true, 1, 12.0f, 4.0f, 8.0f, 6.0f, 50.0f, 9.0f, 2.0f, 0.9f, 0.2f, 0.0f, { 0.40f, 0.36f, 0.30f }, 0.35f, 15.0f };
-			break;
+			return { true, 1, 1, { 8.0f, 16.0f }, { 2.0f, 14.0f }, 50.0f, { 7.0f, 11.0f }, { 0.7f, 1.1f }, 0.0f, { 0.40f, 0.36f, 0.30f }, { 0.35f, 0.35f }, 15.0f };
 		case Surface::Sand:
-			p = { true, 3, 12.0f, 4.0f, 25.0f, 12.0f, 40.0f, 12.0f, 2.0f, 1.4f, 0.2f, 0.05f, { 0.70f, 0.63f, 0.50f }, 0.55f, 15.0f };
-			break;
+			return { true, 3, 3, { 8.0f, 16.0f }, { 13.0f, 37.0f }, 40.0f, { 10.0f, 14.0f }, { 1.2f, 1.6f }, 0.05f, { 0.70f, 0.63f, 0.50f }, { 0.55f, 0.55f }, 15.0f };
 		case Surface::Mud:  // wet: no dust by default
-			p = { false, 1, 8.0f, 3.0f, 10.0f, 5.0f, 40.0f, 8.0f, 2.0f, 0.8f, 0.2f, 0.0f, { 0.30f, 0.26f, 0.22f }, 0.45f, 15.0f };
-			break;
+			return { false, 1, 1, { 5.0f, 11.0f }, { 5.0f, 15.0f }, 40.0f, { 6.0f, 10.0f }, { 0.6f, 1.0f }, 0.0f, { 0.30f, 0.26f, 0.22f }, { 0.45f, 0.45f }, 15.0f };
 		default:
-			break;
+			return {};
 		}
-		return p;
 	}
 
 	std::array<Profile, Settings::kSurfaceCount>& Profiles()
@@ -412,29 +458,33 @@ namespace Particles
 		if (!in) {
 			return;
 		}
-		Profile*    current = nullptr;
-		std::string line;
+		std::map<std::string, std::map<std::string, float>> sections;
+		std::string                                         section;
+		std::string                                         line;
 		while (std::getline(in, line)) {
 			std::erase_if(line, [](char c) { return c == ' ' || c == '\t' || c == '\r'; });
 			if (line.empty() || line[0] == ';') {
 				continue;
 			}
 			if (line.front() == '[' && line.back() == ']') {
-				current = nullptr;
-				for (std::size_t i = 0; i < Settings::kSurfaceCount; ++i) {
-					if (line.substr(1, line.size() - 2) == Settings::kSurfaceInfo[i].label) {
-						current = &g_profiles[i];
-					}
-				}
+				section = line.substr(1, line.size() - 2);
 				continue;
 			}
 			const auto eq = line.find('=');
-			if (current && eq != std::string::npos) {
+			if (eq != std::string::npos) {
 				try {
-					ReadValue(*current, line.substr(0, eq), line.substr(eq + 1));
+					sections[section][line.substr(0, eq)] = std::stof(line.substr(eq + 1));
 				} catch (...) {
 				}
 			}
+		}
+		for (std::size_t i = 0; i < Settings::kSurfaceCount; ++i) {
+			if (const auto it = sections.find(Settings::kSurfaceInfo[i].label); it != sections.end()) {
+				ReadProfile(g_profiles[i], it->second);
+			}
+		}
+		if (const auto it = sections.find("Lab"); it != sections.end()) {
+			ReadLab(it->second);
 		}
 		logger::info("Loaded puff profiles from {}", kIniPath);
 	}
@@ -449,6 +499,11 @@ namespace Particles
 		for (std::size_t i = 0; i < Settings::kSurfaceCount; ++i) {
 			WriteProfile(out, Settings::kSurfaceInfo[i].label, g_profiles[i]);
 		}
+		out << "[Lab]\n"
+			<< "iMethod = " << (method == Method::Direct ? 1 : 0) << "\n"
+			<< "iOrientation = " << orientation.load() << "\n"
+			<< "fBackTilt = " << backTilt.load() << "\n"
+			<< "fAimOffset = " << aimOffset.load() << "\n";
 	}
 
 	void OnStep(RE::Actor* a_actor, const RE::NiPoint3& a_foot, const char* a_footNode, RE::MATERIAL_ID a_material)

@@ -5,6 +5,7 @@
 #include <chrono>
 #include <cstring>
 #include <thread>
+#include <unordered_set>
 
 // How a footprint gets placed:
 //   1. The engine fires BGSFootstepEvent (on an animation worker thread) when a foot plants.
@@ -540,6 +541,59 @@ namespace Footprints
 	void PlaceSpacingPreview()
 	{
 		SKSE::GetTaskInterface()->AddUITask([] { SpacingPreview(); });
+	}
+
+	void ClearAll()
+	{
+		SKSE::GetTaskInterface()->AddUITask([] {
+			const auto decals = RE::BGSDecalManager::GetSingleton();
+			if (!decals) {
+				return;
+			}
+			std::unordered_set<const RE::BGSTextureSet*> ours;
+			for (const auto& kind : g_prints) {
+				for (const auto& print : kind) {
+					for (const auto& look : print.looks) {
+						ours.insert(look.texture);
+					}
+				}
+			}
+			// Our decals are found by texture set and marked expired; the engine then removes them as it does any
+			// decal whose time is up. No tracking of our own.
+			int found = 0;
+			const auto expire = [&](RE::BSTempEffect* a_effect) {
+				if (!a_effect) {
+					return;
+				}
+				const RE::BGSTextureSet* texture = nullptr;
+				switch (a_effect->GetType()) {
+				case RE::TEMP_EFFECT_TYPE::kDecal:
+					texture = static_cast<RE::BSTempEffectSimpleDecal*>(a_effect)->textureSet;
+					break;
+				case RE::TEMP_EFFECT_TYPE::kGeometryDecal:
+					texture = static_cast<RE::BSTempEffectGeometryDecal*>(a_effect)->texSet;
+					break;
+				default:
+					return;
+				}
+				if (ours.contains(texture)) {
+					if (found == 0) {
+						logger::debug("  clearing: first footprint has age {:.1f} / lifetime {:.1f}", a_effect->age, a_effect->lifetime);
+					}
+					a_effect->lifetime = 0.001f;
+					a_effect->age = 1.0f;
+					++found;
+				}
+			};
+			for (const auto& effect : decals->decals) {
+				expire(effect.get());
+			}
+			for (const auto& effect : decals->simpleDecals) {
+				expire(effect.get());
+			}
+			logger::info("Clear footprints: {} marked expired ({} decals, {} simple decals in the manager)", found,
+				decals->decals.size(), decals->simpleDecals.size());
+		});
 	}
 
 	Stats GetStats()

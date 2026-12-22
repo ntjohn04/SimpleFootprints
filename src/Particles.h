@@ -7,23 +7,32 @@
 // copy of the model (Meshes/SimpleFootprints/lab), so changes apply to the next puff without restarting the game.
 namespace Particles
 {
+	// A value picked evenly between min and max. Per particle for speed, up angle, size and life (the engine's
+	// centre +- variation); per puff (step) for count and opacity, which the lab spreads over the model copies.
+	struct Range
+	{
+		float min{ 0.0f };
+		float max{ 0.0f };
+
+		float Mid() const { return 0.5f * (min + max); }
+		float Half() const { return 0.5f * (max - min); }
+		bool  operator==(const Range&) const = default;
+	};
+
 	struct Profile
 	{
 		bool  enabled{ true };
-		int   count{ 3 };              // puffs per step (1-6)
-		float speed{ 9.0f };           // units/s
-		float speedVariation{ 4.0f };
-		float upAngle{ 45.0f };        // degrees above the ground: 0 = skims along the ground, 90 = straight up
-		float upVariation{ 15.0f };
-		float spread{ 40.0f };         // degrees either side of straight behind
-		float size{ 16.0f };           // initial radius
-		float sizeVariation{ 3.0f };
-		float life{ 2.5f };            // seconds
-		float lifeVariation{ 0.3f };
-		float hold{ 0.0f };            // fraction of life at full opacity before fading out (0 = fade from the start)
+		int   countMin{ 1 };                 // particles per puff (1-6)
+		int   countMax{ 3 };
+		Range speed{ 5.0f, 13.0f };          // units/s
+		Range upAngle{ 30.0f, 60.0f };       // degrees above the ground: 0 = skims along the ground, 90 = straight up
+		float spread{ 40.0f };               // degrees either side of straight behind
+		Range size{ 13.0f, 19.0f };          // initial radius
+		Range life{ 2.2f, 2.8f };            // seconds
+		float hold{ 0.0f };                  // fraction of life at full opacity before fading out (0 = fade from the start)
 		float color[3]{ 0.45f, 0.42f, 0.39f };
-		float opacity{ 0.8f };
-		float yawJitter{ 15.0f };      // random degrees added to "behind" per puff
+		Range opacity{ 0.8f, 0.8f };
+		float yawJitter{ 15.0f };            // random degrees added to "behind" per puff
 
 		bool operator==(const Profile&) const = default;
 	};

@@ -21,6 +21,8 @@ namespace Footprints
 
 	// Debug: a print under the right foot plus one fMinSpacing straight ahead, to judge the spacing value.
 	void PlaceSpacingPreview();
+	// Removes every footprint currently in the world (main thread task).
+	void ClearAll();
 
 	struct Stats
 	{
