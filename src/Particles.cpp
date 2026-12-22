@@ -1,7 +1,11 @@
 #include "Particles.h"
 
 #include "Footprints.h"
+#include "PuffLayout.h"
 
+#include <cstring>
+#include <deque>
+#include <filesystem>
 #include <fstream>
 #include <numbers>
 #include <random>
@@ -12,16 +16,29 @@ namespace Particles
 	{
 		using Surface = Settings::Surface;
 
-		constexpr int   kCopies = 4;                // puff_<surface>_<0..3>.nif, see tools/make_puff.py
 		constexpr float kEmitDuration = 1.0f / 15;  // the vanilla emitter is switched on for this long per puff
 		constexpr auto  kIniPath = "Data/SKSE/Plugins/SimpleFootprints_Particles.ini";
+		constexpr auto  kRawModel = "Data/Meshes/SimpleFootprints/puff_raw.nif";
+		constexpr auto  kLabFolder = "Data/Meshes/SimpleFootprints/lab";
 
-		std::array<Profile, Settings::kSurfaceCount>                                   g_profiles{};
-		std::array<std::array<RE::NiPointer<RE::NiNode>, kCopies>, Settings::kSurfaceCount> g_templates{};
-		std::array<int, Settings::kSurfaceCount>                                       g_nextCopy{};
-		std::vector<RE::NiPointer<RE::BSTempEffectParticle>>                           g_live;
-		std::string                                                                    g_lastCheck = "no puff yet";
-		std::mt19937                                                                   g_rng{ std::random_device{}() };
+		// Loading a puff model ourselves (BSModelDB::Demand) stops the engine spawning it, so loaded models are never
+		// touched. Instead each profile is written into its own copy of puff_raw.nif under a new name (the engine
+		// caches models by name, so a new name always loads fresh) and the engine spawns that copy.
+		struct LabModel
+		{
+			std::optional<Profile> writtenFrom;  // the profile the current file was written from
+			const std::string*     path{ nullptr };
+		};
+
+		std::array<Profile, Settings::kSurfaceCount>         g_profiles{};
+		std::array<LabModel, Settings::kSurfaceCount>        g_models{};
+		std::deque<std::string>                              g_paths;  // engine keeps these pointers: never freed
+		std::vector<char>                                    g_raw;
+		bool                                                 g_rawLoaded = false;
+		int                                                  g_generation = 0;
+		std::vector<RE::NiPointer<RE::BSTempEffectParticle>> g_live;
+		std::string                                          g_lastCheck = "no puff yet";
+		std::mt19937                                         g_rng{ std::random_device{}() };
 
 		float Rad(float a_degrees) { return a_degrees * std::numbers::pi_v<float> / 180.0f; }
 
@@ -32,94 +49,86 @@ namespace Particles
 			return name;
 		}
 
-		// The engine keeps the model-name pointer we pass to PlaceParticleEffect and loads the model later
-		// (BSTempEffectParticle::modelName), so every path must live for the whole session.
-		const std::string& ModelPath(Surface a_surface, int a_copy)
+		bool LoadRaw()
 		{
-			static const auto paths = [] {
-				std::array<std::array<std::string, kCopies>, Settings::kSurfaceCount> all;
-				for (std::size_t s = 0; s < Settings::kSurfaceCount; ++s) {
-					for (int c = 0; c < kCopies; ++c) {
-						all[s][c] = std::format("SimpleFootprints\\puff_{}_{}.nif", SurfaceName(static_cast<Surface>(s)), c);
-					}
+			if (g_rawLoaded) {
+				return !g_raw.empty();
+			}
+			g_rawLoaded = true;
+			std::ifstream in(kRawModel, std::ios::binary);
+			g_raw.assign(std::istreambuf_iterator<char>(in), {});
+			if (g_raw.size() != PuffLayout::kFileSize) {
+				logger::error("Puff model '{}' is {} bytes, expected {}: rerun tools/make_puff.py", kRawModel, g_raw.size(), PuffLayout::kFileSize);
+				g_raw.clear();
+				return false;
+			}
+			// Copies from an earlier session are no longer used.
+			std::error_code ec;
+			for (const auto& entry : std::filesystem::directory_iterator(kLabFolder, ec)) {
+				if (entry.path().extension() == ".nif") {
+					std::filesystem::remove(entry.path(), ec);
 				}
-				return all;
-			}();
-			return paths[static_cast<std::size_t>(a_surface)][a_copy];
+			}
+			return true;
 		}
 
-		RE::NiNode* Template(Surface a_surface, int a_copy)
+		void Put(std::vector<char>& a_bytes, std::size_t a_offset, std::initializer_list<float> a_values)
 		{
-			auto& slot = g_templates[static_cast<std::size_t>(a_surface)][a_copy];
-			if (!slot) {
-				const auto& path = ModelPath(a_surface, a_copy);
-				RE::BSModelDB::DBTraits::ArgsType args{};
-				const auto result = RE::BSModelDB::Demand(path.c_str(), slot, args);
-				logger::info("Loaded puff template '{}' -> {} (error code {})", path, slot ? "ok" : "FAILED", static_cast<int>(result));
-			}
-			return slot.get();
-		}
-
-		template <class F>
-		void ForEachParticleSystem(RE::NiAVObject* a_object, F&& a_func)
-		{
-			if (!a_object) {
-				return;
-			}
-			if (const auto system = netimmerse_cast<RE::NiParticleSystem*>(a_object)) {
-				a_func(system);
-			}
-			if (const auto node = a_object->AsNode()) {
-				for (const auto& child : node->GetChildren()) {
-					ForEachParticleSystem(child.get(), a_func);
-				}
+			for (const float v : a_values) {
+				std::memcpy(a_bytes.data() + a_offset, &v, sizeof(float));
+				a_offset += sizeof(float);
 			}
 		}
 
-		RE::NiPSysEmitter* FindEmitter(RE::NiParticleSystem* a_system)
+		// A copy of puff_raw.nif with a_profile written in. The emitter's planar angle stays 0 (its local +X): the
+		// direction comes from rotating the whole effect when it is placed.
+		std::vector<char> Patched(const Profile& p)
 		{
-			for (const auto& modifier : a_system->GetParticleSystemRuntimeData().modifierList) {
-				if (const auto emitter = netimmerse_cast<RE::NiPSysEmitter*>(modifier.get())) {
-					return emitter;
-				}
-			}
-			return nullptr;
-		}
-
-		// Writes a profile (and this puff's direction) into a model.
-		void Apply(RE::NiAVObject* a_root, const Profile& a_profile, float a_planarAngle)
-		{
-			ForEachParticleSystem(a_root, [&](RE::NiParticleSystem* a_system) {
-				for (const auto& modifier : a_system->GetParticleSystemRuntimeData().modifierList) {
-					if (const auto emitter = netimmerse_cast<RE::NiPSysEmitter*>(modifier.get())) {
-						emitter->speed = a_profile.speed;
-						emitter->speedVariation = a_profile.speedVariation;
-						emitter->declination = Rad(90.0f - a_profile.upAngle);  // measured from straight up
-						emitter->declinationVariation = Rad(a_profile.upVariation);
-						emitter->planarAngle = a_planarAngle;
-						emitter->planarAngleVariation = Rad(a_profile.spread);
-						emitter->initialRadius = a_profile.size;
-						emitter->radiusVariation = a_profile.sizeVariation;
-						emitter->lifeSpan = a_profile.life;
-						emitter->lifeSpanVariation = a_profile.lifeVariation;
-					} else if (const auto colors = netimmerse_cast<RE::BSPSysSimpleColorModifier*>(modifier.get())) {
-						const auto& c = a_profile.color;
-						colors->colors[0] = { c[0], c[1], c[2], 0.0f };
-						colors->colors[1] = { c[0], c[1], c[2], a_profile.opacity };
-						colors->colors[2] = { std::min(c[0] * 1.08f, 1.0f), std::min(c[1] * 1.08f, 1.0f), std::min(c[2] * 1.08f, 1.0f), 0.0f };
-						// Fields in file order: fade in, fade out, color1 end, color2 start, color2 end, color3 start.
-						colors->color2EndPercent = std::clamp(a_profile.hold, 0.0f, 0.95f);  // colour 2 held until here
-						colors->color2StartPercent = 1.0f;                                    // fully colour 3 (transparent) at death
-					}
-				}
-				for (auto controller = a_system->GetControllers(); controller; controller = controller->next.get()) {
-					if (const auto emitterCtlr = netimmerse_cast<RE::NiPSysEmitterCtlr*>(controller)) {
-						if (const auto birthRate = netimmerse_cast<RE::NiFloatInterpolator*>(emitterCtlr->interpolator.get())) {
-							birthRate->floatValue = (static_cast<float>(a_profile.count) + 0.5f) / kEmitDuration;
-						}
-					}
-				}
+			auto bytes = g_raw;
+			Put(bytes, PuffLayout::kEmitter, {
+				p.speed, p.speedVariation,
+				Rad(90.0f - p.upAngle), Rad(p.upVariation),  // declination is measured from straight up
+				0.0f, Rad(p.spread),
 			});
+			Put(bytes, PuffLayout::kEmitter + 40, { p.size, p.sizeVariation, p.life, p.lifeVariation });
+			const auto& c = p.color;
+			// Colour 2 (full opacity) until "hold", then fading to colour 3 (transparent) at death.
+			Put(bytes, PuffLayout::kColorModifier + 8, { 0.0f, 0.0f, std::clamp(p.hold, 0.0f, 0.95f), 1.0f });
+			Put(bytes, PuffLayout::kColorModifier + 24, {
+				c[0], c[1], c[2], 0.0f,
+				c[0], c[1], c[2], p.opacity,
+				std::min(c[0] * 1.08f, 1.0f), std::min(c[1] * 1.08f, 1.0f), std::min(c[2] * 1.08f, 1.0f), 0.0f,
+			});
+			Put(bytes, PuffLayout::kBirthRate, { (static_cast<float>(p.count) + 0.5f) / kEmitDuration });
+			return bytes;
+		}
+
+		// The model for a_surface's current profile, written first if the profile changed.
+		const std::string* ModelFor(Surface a_surface)
+		{
+			auto&       model = g_models[static_cast<std::size_t>(a_surface)];
+			const auto& profile = g_profiles[static_cast<std::size_t>(a_surface)];
+			if (model.path && model.writtenFrom == profile) {
+				return model.path;
+			}
+			if (!LoadRaw()) {
+				return nullptr;
+			}
+			const auto name = std::format("puff_{}_{}.nif", SurfaceName(a_surface), g_generation++);
+			std::error_code ec;
+			std::filesystem::create_directories(kLabFolder, ec);
+			const auto bytes = Patched(profile);
+			std::ofstream out(std::filesystem::path(kLabFolder) / name, std::ios::binary | std::ios::trunc);
+			out.write(bytes.data(), static_cast<std::streamsize>(bytes.size()));
+			if (!out) {
+				logger::error("Could not write puff model {}/{}", kLabFolder, name);
+				return nullptr;
+			}
+			out.close();
+			model.writtenFrom = profile;
+			model.path = &g_paths.emplace_back("SimpleFootprints\\lab\\" + name);
+			logger::debug("  wrote puff model {}", *model.path);
+			return model.path;
 		}
 
 		RE::NiPoint3 GroundBelow(RE::Actor* a_actor, const RE::NiPoint3& a_foot)
@@ -142,69 +151,26 @@ namespace Particles
 			return static_cast<int>(g_live.size());
 		}
 
-		struct Pending
-		{
-			RE::NiPointer<RE::BSTempEffectParticle> effect;
-			float                                   expectedSpeed;  // < 0: control puff, nothing to compare
-			std::string                             label;
-		};
-		std::vector<Pending> g_pending;
+		// Whether recent puffs got their model, checked on the main thread at each spawn.
+		std::vector<std::pair<RE::NiPointer<RE::BSTempEffectParticle>, std::string>> g_pending;
 
-		// Reads back what spawned clones actually got, once the engine has finished cloning them.
-		// Runs on the main thread at each spawn (the engine clones in the background in between).
 		void CheckClones()
 		{
-			std::erase_if(g_pending, [](const Pending& a_pending) {
-				const auto& effect = a_pending.effect;
+			std::erase_if(g_pending, [](const auto& a_pending) {
+				const auto& [effect, label] = a_pending;
 				if (!effect) {
 					return true;
 				}
-				if (!effect->particleObject) {
-					if (effect->age < effect->lifetime) {
-						return false;  // still cloning: look again next time
-					}
-					g_lastCheck = std::format("{}: clone never appeared", a_pending.label);
-					logger::debug("  puff check: {} (initialized {}, clone task {}, age {:.2f}/{:.2f}, model '{}')", g_lastCheck,
-						effect->initialized, effect->cloneTask ? "pending" : "none", effect->age, effect->lifetime,
-						effect->modelName ? effect->modelName : "<null>");
-					return true;
+				if (effect->particleObject) {
+					g_lastCheck = std::format("{}: shown", label);
+				} else if (effect->age < effect->lifetime) {
+					return false;  // still loading: look again next time
+				} else {
+					g_lastCheck = std::format("{}: model never appeared", label);
 				}
-				if (a_pending.expectedSpeed < 0.0f) {
-					g_lastCheck = std::format("{}: clone appeared", a_pending.label);
-					logger::debug("  puff check: {}", g_lastCheck);
-					return true;
-				}
-				std::string result = "clone has no emitter";
-				ForEachParticleSystem(effect->particleObject.get(), [&](RE::NiParticleSystem* a_system) {
-					if (const auto emitter = FindEmitter(a_system)) {
-						result = std::format("{}: clone speed {:.1f} (set {:.1f}){}", a_pending.label, emitter->speed, a_pending.expectedSpeed,
-							std::abs(emitter->speed - a_pending.expectedSpeed) < 0.01f ? " - edits reach the puffs" : " - MISMATCH");
-					}
-				});
-				g_lastCheck = result;
-				logger::debug("  puff check: {}", result);
+				logger::debug("  puff check: {}", g_lastCheck);
 				return true;
 			});
-		}
-
-		// a_path must live for the whole session: the engine keeps the pointer and loads the model later.
-		void Place(RE::Actor* a_actor, const RE::NiPoint3& a_foot, const std::string& a_path, float a_lifetime, float a_scale,
-			float a_expectedSpeed, const std::string& a_label)
-		{
-			const auto cell = a_actor->GetParentCell();
-			if (!cell) {
-				return;
-			}
-			const auto          pos = GroundBelow(a_actor, a_foot);
-			const RE::NiMatrix3 upright{};
-			const auto          effect = cell->PlaceParticleEffect(a_lifetime, a_path.c_str(), upright, pos, a_scale, 0, nullptr);
-			if (effect) {
-				g_live.emplace_back(effect);
-				if (g_pending.size() < 16) {
-					g_pending.push_back({ RE::NiPointer<RE::BSTempEffectParticle>(effect), a_expectedSpeed, a_label });
-				}
-			}
-			logger::debug("  puff {} '{}' -> {}, {} alive", a_label, a_path, effect ? "spawned" : "FAILED", g_live.size());
 		}
 
 		void Spawn(RE::Actor* a_actor, const RE::NiPoint3& a_foot, Surface a_surface, const char* a_reason)
@@ -214,29 +180,30 @@ namespace Particles
 				return;
 			}
 			CheckClones();
-			const auto& profile = g_profiles[static_cast<std::size_t>(a_surface)];
 			if (PruneAndCountAlive() >= kMaxAlive) {
 				logger::debug("  puff skipped: {} already alive", kMaxAlive);
 				return;
 			}
-
-			const auto index = static_cast<std::size_t>(a_surface);
-			const int  copy = roundRobin ? g_nextCopy[index]++ % kCopies : 0;
-			const auto root = Template(a_surface, copy);
-			if (!root) {
+			const auto path = ModelFor(a_surface);
+			if (!path) {
 				return;
 			}
+			const auto& profile = g_profiles[static_cast<std::size_t>(a_surface)];
 
-			// Straight behind the actor, plus a little random yaw.
-			const float heading = a_actor->GetAngleZ();
+			// The emitter sprays around its local +X. With Z rotation r, local +X points along (cos r, -sin r); behind an
+			// actor with heading h is (-sin h, -cos h), which is r = h + 90 deg. aimOffset corrects this in game.
 			std::uniform_real_distribution<float> jitter(-profile.yawJitter, profile.yawJitter);
-			const float behind = std::atan2(-std::cos(heading), -std::sin(heading)) + Rad(jitter(g_rng));
-			if (applyEdits) {
-				Apply(root, profile, behind);
+			const RE::NiPoint3 rotation{ 0.0f, 0.0f, a_actor->GetAngleZ() + Rad(90.0f + aimOffset + jitter(g_rng)) };
+			const float        lifetime = profile.life + profile.lifeVariation + 0.5f;
+			const auto         effect = RE::BSTempEffectParticle::Spawn(cell, lifetime, path->c_str(), rotation, GroundBelow(a_actor, a_foot), 1.0f, 0, nullptr);
+			const auto         label = std::format("{} {}", SurfaceName(a_surface), a_reason);
+			if (effect) {
+				g_live.emplace_back(effect);
+				if (g_pending.size() < 16) {
+					g_pending.emplace_back(RE::NiPointer<RE::BSTempEffectParticle>(effect), label);
+				}
 			}
-
-			Place(a_actor, a_foot, ModelPath(a_surface, copy), profile.life + profile.lifeVariation + 0.5f, 1.0f, profile.speed,
-				std::format("{} {}", SurfaceName(a_surface), a_reason));
+			logger::debug("  puff {} '{}' -> {}, {} alive", label, *path, effect ? "spawned" : "FAILED", g_live.size());
 		}
 
 		// ---- persistence ------------------------------------------------------------------------------------
@@ -376,60 +343,19 @@ namespace Particles
 		Spawn(a_actor, a_foot, *surface, "step");
 	}
 
-	namespace
-	{
-		template <class F>
-		void AtRightFoot(F a_func)
-		{
-			SKSE::GetTaskInterface()->AddUITask([a_func] {
-				const auto player = RE::PlayerCharacter::GetSingleton();
-				if (!player || !player->Get3D(false)) {
-					return;
-				}
-				RE::NiPoint3 foot = player->GetPosition();
-				static const RE::BSFixedString kRightFoot{ "NPC R Foot [Rft ]"sv };
-				if (const auto node = player->Get3D(false)->GetObjectByName(kRightFoot)) {
-					foot = node->world.translate;
-				}
-				a_func(player, foot);
-			});
-		}
-	}
-
 	void PuffNow(Settings::Surface a_surface)
 	{
-		AtRightFoot([a_surface](RE::Actor* a_player, const RE::NiPoint3& a_foot) { Spawn(a_player, a_foot, a_surface, "button"); });
-	}
-
-	void PuffControl(Control a_control)
-	{
-		// Paths stay alive for the session (see Place). The raw and copied models are never edited.
-		static const std::array<std::string, 5> kPaths{
-			"Effects\\ImpactEffects\\ImpactArrowWood.nif",  // vanilla effect, from the game's archive
-			"SimpleFootprints\\vanilla_copy.nif",             // the same file, unchanged, in our folder
-			"SimpleFootprints\\puff_raw.nif",                 // our stripped model, never edited
-			"SimpleFootprints\\puff_test_a.nif",              // stripped, pre-loaded by us, not edited
-			"SimpleFootprints\\puff_test_b.nif",              // stripped, pre-loaded by us and edited
-		};
-		static const std::array<std::string, 5> kLabels{ "control vanilla", "control vanilla copy", "control stripped raw",
-			"test pre-loaded", "test pre-loaded+edited" };
-		static std::array<RE::NiPointer<RE::NiNode>, 5> preloaded;
-		const auto i = static_cast<std::size_t>(a_control);
-		AtRightFoot([i](RE::Actor* a_player, const RE::NiPoint3& a_foot) {
-			CheckClones();
-			const auto control = static_cast<Control>(i);
-			if (control == Control::Preloaded || control == Control::PreloadedEdited) {
-				if (!preloaded[i]) {
-					RE::BSModelDB::DBTraits::ArgsType args{};
-					const auto result = RE::BSModelDB::Demand(kPaths[i].c_str(), preloaded[i], args);
-					logger::info("Pre-loaded '{}' -> {} (error code {})", kPaths[i], preloaded[i] ? "ok" : "FAILED", static_cast<int>(result));
-				}
-				if (control == Control::PreloadedEdited && preloaded[i]) {
-					const float heading = a_player->GetAngleZ();
-					Apply(preloaded[i].get(), g_profiles[static_cast<std::size_t>(Surface::Snow)], std::atan2(-std::cos(heading), -std::sin(heading)));
-				}
+		SKSE::GetTaskInterface()->AddUITask([a_surface] {
+			const auto player = RE::PlayerCharacter::GetSingleton();
+			if (!player || !player->Get3D(false)) {
+				return;
 			}
-			Place(a_player, a_foot, kPaths[i], 3.0f, 2.0f, -1.0f, kLabels[i]);
+			RE::NiPoint3 foot = player->GetPosition();
+			static const RE::BSFixedString kRightFoot{ "NPC R Foot [Rft ]"sv };
+			if (const auto node = player->Get3D(false)->GetObjectByName(kRightFoot)) {
+				foot = node->world.translate;
+			}
+			Spawn(player, foot, a_surface, "button");
 		});
 	}
 

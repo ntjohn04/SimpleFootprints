@@ -96,16 +96,12 @@ namespace UI
 					Particles::enabled = on;
 				}
 				ImGui::SameLine();
-				bool rr = Particles::roundRobin;
-				if (ImGui::Checkbox("Use 4 model copies", &rr)) {
-					Particles::roundRobin = rr;
+				float aim = Particles::aimOffset;
+				ImGui::SetNextItemWidth(160.0f);
+				if (ImGui::SliderFloat("Aim offset", &aim, -180.0f, 180.0f, "%.0f deg")) {
+					Particles::aimOffset = aim;
 				}
-				ImGui::SetItemTooltip("Off = every puff uses one model file (tests the one-at-a-time issue).");
-				bool edits = Particles::applyEdits;
-				if (ImGui::Checkbox("Apply lab edits", &edits)) {
-					Particles::applyEdits = edits;
-				}
-				ImGui::SetItemTooltip("Off = puffs use the model exactly as loaded (sliders ignored). Debug, not saved.");
+				ImGui::SetItemTooltip("Turns every puff. If puffs don't go straight behind you, find the value that fixes it\nand tell me (0 = my calculation). Not saved.");
 
 				static bool followGround = true;
 				static int  surfaceIndex = 0;
@@ -171,30 +167,6 @@ namespace UI
 					Particles::PuffNow(static_cast<Settings::Surface>(surfaceIndex));
 				}
 				ImGui::SetItemTooltip("Plays this surface's puff under your right foot when the menu closes.");
-				ImGui::TextUnformatted("Controls (unedited, scale 2):");
-				if (ImGui::Button("Vanilla")) {
-					Particles::PuffControl(Particles::Control::Vanilla);
-				}
-				ImGui::SetItemTooltip("The game's own ImpactArrowWood effect.");
-				ImGui::SameLine();
-				if (ImGui::Button("Vanilla copy")) {
-					Particles::PuffControl(Particles::Control::VanillaCopy);
-				}
-				ImGui::SetItemTooltip("The same vanilla file, unchanged, loaded from this mod's folder.");
-				ImGui::SameLine();
-				if (ImGui::Button("Stripped")) {
-					Particles::PuffControl(Particles::Control::StrippedRaw);
-				}
-				ImGui::SetItemTooltip("Our dust-only model, never touched by the sliders.");
-				if (ImGui::Button("Pre-loaded")) {
-					Particles::PuffControl(Particles::Control::Preloaded);
-				}
-				ImGui::SetItemTooltip("Stripped model, loaded by the plugin first, not edited.");
-				ImGui::SameLine();
-				if (ImGui::Button("Pre-loaded + edited")) {
-					Particles::PuffControl(Particles::Control::PreloadedEdited);
-				}
-				ImGui::SetItemTooltip("Stripped model, loaded by the plugin first and given the snow settings.");
 				ImGui::SameLine();
 				if (ImGui::Button("Reset surface")) {
 					p = Particles::DefaultProfile(static_cast<Settings::Surface>(surfaceIndex));

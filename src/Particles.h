@@ -3,8 +3,8 @@
 #include "Settings.h"
 
 // Footstep puffs (lab stage). A stripped vanilla ground-dust effect (tools/make_puff.py) is spawned at the foot on
-// each step. Every look setting lives in a per-surface Profile that is written into the cached model the engine
-// clones each puff from, so changes apply to the next puff without restarting the game.
+// each step. Every look setting lives in a per-surface Profile; the lab writes each changed profile into a fresh
+// copy of the model (Meshes/SimpleFootprints/lab), so changes apply to the next puff without restarting the game.
 namespace Particles
 {
 	struct Profile
@@ -24,6 +24,8 @@ namespace Particles
 		float color[3]{ 0.45f, 0.42f, 0.39f };
 		float opacity{ 0.8f };
 		float yawJitter{ 15.0f };      // random degrees added to "behind" per puff
+
+		bool operator==(const Profile&) const = default;
 	};
 
 	// Profiles indexed by Settings::Surface. Main thread only (menu and step handler).
@@ -31,8 +33,7 @@ namespace Particles
 	Profile DefaultProfile(Settings::Surface a_surface);
 
 	inline std::atomic<bool> enabled{ true };      // lab: puffs on steps
-	inline std::atomic<bool> roundRobin{ true };   // cycle through several copies of each surface's model
-	inline std::atomic<bool> applyEdits{ true };   // debug: write the profile into the model before each puff
+	inline std::atomic<float> aimOffset{ 0.0f };  // lab: degrees added to "behind", in case the engine's rotation differs
 	inline constexpr int     kMaxAlive = 8;
 
 	void Load();  // from SimpleFootprints_Particles.ini
@@ -43,21 +44,10 @@ namespace Particles
 	// Debug button: one puff under the right foot using a_surface's profile.
 	void PuffNow(Settings::Surface a_surface);
 
-	// Debug controls (scale 2, never edited): narrows down why lab puffs don't show.
-	enum class Control
-	{
-		Vanilla,      // Effects\ImpactEffects\ImpactArrowWood.nif from the game
-		VanillaCopy,  // the same file, unchanged, at SimpleFootprints\vanilla_copy.nif
-		StrippedRaw,      // our stripped model at SimpleFootprints\puff_raw.nif
-		Preloaded,        // stripped, pre-loaded with BSModelDB::Demand first, not edited
-		PreloadedEdited,  // stripped, pre-loaded and given the snow profile
-	};
-	void PuffControl(Control a_control);
-
 	struct Stats
 	{
 		int         alive{ 0 };
-		std::string lastCheck;  // what the most recent puff's clone actually got
+		std::string lastCheck;  // whether the most recent puff got its model
 	};
 	Stats GetStats();
 }
