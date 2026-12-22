@@ -115,8 +115,10 @@ namespace Particles
 			if (!g_set || g_set->impactMap.empty() || PruneAndCountAlive(budget) >= budget.max) {
 				return false;
 			}
-			// Copies differ in particle count and opacity; a random one per step avoids a big/small rhythm.
-			const int   copy = std::uniform_int_distribution<int>(0, PuffData::kCopies - 1)(g_rng);
+			// Copies differ in particle count and opacity (0 = low end); a random one per step avoids a big/small rhythm.
+			// Bare feet kick up less: always the low end.
+			const bool  barefoot = !a_actor->GetWornArmor(RE::BGSBipedObjectForm::BipedObjectSlot::kFeet);
+			const int   copy = barefoot ? 0 : std::uniform_int_distribution<int>(0, PuffData::kCopies - 1)(g_rng);
 			const float duration = PuffData::kStates[a_state].maxLife + 0.5f;
 			for (int s = 0; s < kSurfaceCount; ++s) {
 				g_impacts[s]->SetModel(ModelPath(s, a_state, copy).c_str());
