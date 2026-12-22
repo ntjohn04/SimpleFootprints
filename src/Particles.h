@@ -33,6 +33,16 @@ namespace Particles
 	Profile DefaultProfile(Settings::Surface a_surface);
 
 	inline std::atomic<bool> enabled{ true };      // lab: puffs on steps
+	// Lab: how puffs are spawned. Impact = a particle-only impact form played at the foot (the engine's own route, as
+	// arrow dust); Direct = TESObjectCELL::PlaceParticleEffect.
+	enum class Method
+	{
+		Impact,
+		Direct,
+	};
+	inline std::atomic<Method> method{ Method::Impact };
+	inline std::atomic<int>    orientation{ 0 };     // impact: 0 surface normal, 1 projectile vector, 2 reflected
+	inline std::atomic<float>  backTilt{ 0.5f };     // impact: how far the pick ray leans towards "behind"
 	inline std::atomic<float> aimOffset{ 0.0f };  // lab: degrees added to "behind", in case the engine's rotation differs
 	inline constexpr int     kMaxAlive = 8;
 
@@ -40,7 +50,7 @@ namespace Particles
 	void Save();
 
 	// Main thread: a footstep at a_foot (foot bone) on landscape material a_material.
-	void OnStep(RE::Actor* a_actor, const RE::NiPoint3& a_foot, RE::MATERIAL_ID a_material);
+	void OnStep(RE::Actor* a_actor, const RE::NiPoint3& a_foot, const char* a_footNode, RE::MATERIAL_ID a_material);
 	// Debug button: one puff under the right foot using a_surface's profile.
 	void PuffNow(Settings::Surface a_surface);
 

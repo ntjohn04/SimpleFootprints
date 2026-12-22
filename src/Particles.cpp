@@ -158,6 +158,74 @@ namespace Particles
 			return path;
 		}
 
+		// ---- impact route: the engine's own way to show a particle model where a ray hits a surface (as arrow dust)
+
+		struct PuffImpact
+		{
+			RE::BGSImpactData*    impact{ nullptr };
+			RE::BGSImpactDataSet* set{ nullptr };  // every material -> impact (the surface is already known)
+		};
+		std::array<PuffImpact, Settings::kSurfaceCount> g_impacts{};
+
+		template <class T>
+		T* NewForm()
+		{
+			const auto factory = RE::IFormFactory::GetConcreteFormFactoryByType<T>();
+			return factory ? factory->Create() : nullptr;
+		}
+
+		// The vanilla impact that plays ImpactArrowWood.nif: its placement settings are the base for ours.
+		RE::BGSImpactData* VanillaPuffImpact()
+		{
+			static RE::BGSImpactData* found = [] {
+				for (const auto impact : RE::TESDataHandler::GetSingleton()->GetFormArray<RE::BGSImpactData>()) {
+					const auto model = impact ? impact->GetModel() : nullptr;
+					std::string lower = model ? model : "";
+					std::ranges::transform(lower, lower.begin(), [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+					if (lower.find("impactarrowwood") != std::string::npos) {
+						logger::info("Puff impact based on vanilla impact {:08X} '{}'", impact->GetFormID(), model);
+						return impact;
+					}
+				}
+				logger::error("No vanilla ImpactArrowWood impact found");
+				return static_cast<RE::BGSImpactData*>(nullptr);
+			}();
+			return found;
+		}
+
+		PuffImpact* ImpactFor(Surface a_surface)
+		{
+			auto& entry = g_impacts[static_cast<std::size_t>(a_surface)];
+			if (entry.set) {
+				return &entry;
+			}
+			const auto vanilla = VanillaPuffImpact();
+			entry.impact = vanilla ? NewForm<RE::BGSImpactData>() : nullptr;
+			entry.set = entry.impact ? NewForm<RE::BGSImpactDataSet>() : nullptr;
+			if (!entry.set) {
+				logger::error("Could not create the puff impact for {}", SurfaceName(a_surface));
+				return nullptr;
+			}
+			const auto impact = entry.impact;
+			impact->data = vanilla->data;
+			impact->data.soundLevel = RE::SOUND_LEVEL::kSilent;
+			impact->data.flags.set(RE::BGSImpactData::IMPACT_DATA_DATA::Flag::kNoDecalData);  // particles only
+			impact->dData = vanilla->dData;
+			impact->decalTextureSet = nullptr;
+			impact->decalTextureSet2 = nullptr;
+			impact->sound1 = nullptr;
+			impact->sound2 = nullptr;
+			impact->hazard = nullptr;
+			for (const auto type : RE::TESDataHandler::GetSingleton()->GetFormArray<RE::BGSMaterialType>()) {
+				if (type) {
+					entry.set->impactMap.insert_or_assign(type, impact);
+				}
+			}
+			logger::info("Puff impact for {} ready (vanilla orientation {}, duration {:.2f}, {} materials)", SurfaceName(a_surface),
+				static_cast<int>(vanilla->data.orient.get()), vanilla->data.effectDuration, entry.set->impactMap.size());
+			return &entry;
+		}
+
 		RE::NiPoint3 GroundBelow(RE::Actor* a_actor, const RE::NiPoint3& a_foot)
 		{
 			RE::NiPoint3 pos = a_foot;
@@ -195,7 +263,7 @@ namespace Particles
 			return g_alive;
 		}
 
-		void Spawn(RE::Actor* a_actor, const RE::NiPoint3& a_foot, Surface a_surface, const char* a_reason)
+		void Spawn(RE::Actor* a_actor, const RE::NiPoint3& a_foot, const char* a_footNode, Surface a_surface, const char* a_reason)
 		{
 			const auto cell = a_actor->GetParentCell();
 			if (!cell) {
@@ -210,22 +278,48 @@ namespace Particles
 				return;
 			}
 			const auto& profile = g_profiles[static_cast<std::size_t>(a_surface)];
-
-			// The emitter sprays around its local +X. With Z rotation r (as for a placed reference), local +X points along
-			// (cos r, -sin r); behind an actor with heading h is (-sin h, -cos h), which is r = h + 90 deg.
-			// aimOffset corrects this in game. (The engine's angle-taking spawn overload never runs its effects.)
-			std::uniform_real_distribution<float> jitter(-profile.yawJitter, profile.yawJitter);
-			RE::NiMatrix3 rotation;
-			rotation.EulerAnglesToAxesZXY(0.0f, 0.0f, a_actor->GetAngleZ() + Rad(90.0f + aimOffset + jitter(g_rng)));
 			const float lifetime = profile.life + profile.lifeVariation + 0.5f;
-			const auto  effect = cell->PlaceParticleEffect(lifetime, path->c_str(), rotation, GroundBelow(a_actor, a_foot), 1.0f, 0, nullptr);
 			const auto  label = std::format("{} {}", SurfaceName(a_surface), a_reason);
-			if (effect) {
-				const auto ms = std::chrono::milliseconds(static_cast<int>((lifetime + 0.5f) * 1000.0f));
-				g_live.push_back({ RE::NiPointer<RE::BSTempEffectParticle>(effect), Clock::now() + ms, label });
-				g_alive = static_cast<int>(g_live.size());
+			std::uniform_real_distribution<float> jitter(-profile.yawJitter, profile.yawJitter);
+			const float heading = a_actor->GetAngleZ() + Rad(aimOffset + jitter(g_rng));
+			RE::BSTempEffectParticle* effect = nullptr;
+			bool                      played = false;
+
+			if (method == Method::Impact) {
+				const auto entry = ImpactFor(a_surface);
+				if (!entry) {
+					return;
+				}
+				entry->impact->SetModel(path->c_str());
+				entry->impact->data.effectDuration = lifetime;
+				entry->impact->data.orient = static_cast<RE::BGSImpactData::ORIENTATION>(std::clamp(orientation.load(), 0, 2));
+				// Pick ray from the foot: straight down, tilted towards "behind" by backTilt (orients the puff when the
+				// impact follows the projectile vector).
+				const RE::NiPoint3 behind{ -std::sin(heading), -std::cos(heading), 0.0f };
+				RE::NiPoint3       direction = RE::NiPoint3{ 0.0f, 0.0f, -1.0f } + behind * backTilt.load();
+				direction.Unitize();
+				const auto impacts = RE::BGSImpactManager::GetSingleton();
+				played = impacts && impacts->PlayImpactEffect(a_actor, entry->set, a_footNode, direction, 96.0f, false, false);
+			} else {
+				// The emitter sprays around its local +X. With Z rotation r (as for a placed reference), local +X points
+				// along (cos r, -sin r); behind heading h is (-sin h, -cos h), which is r = h + 90 deg.
+				RE::NiMatrix3 rotation;
+				rotation.EulerAnglesToAxesZXY(0.0f, 0.0f, heading + Rad(90.0f));
+				effect = cell->PlaceParticleEffect(lifetime, path->c_str(), rotation, GroundBelow(a_actor, a_foot), 1.0f, 0, nullptr);
+				played = effect != nullptr;
 			}
-			logger::debug("  puff {} '{}' -> {}, {} alive", label, *path, effect ? "spawned" : "FAILED", g_live.size());
+			if (played) {
+				const auto ms = std::chrono::milliseconds(static_cast<int>((lifetime + 0.5f) * 1000.0f));
+				g_live.push_back({ RE::NiPointer<RE::BSTempEffectParticle>(effect), Clock::now() + ms, label, effect == nullptr });
+				g_alive = static_cast<int>(g_live.size());
+				if (!effect) {
+					SetLastCheck(std::format("{}: impact played", label));
+				}
+			} else if (method == Method::Impact) {
+				SetLastCheck(std::format("{}: impact not played (no ground under the foot?)", label));
+			}
+			logger::debug("  puff {} via {} '{}' -> {}, {} alive", label, method == Method::Impact ? "impact" : "direct", *path,
+				played ? "played" : "FAILED", g_live.size());
 		}
 
 		// ---- persistence ------------------------------------------------------------------------------------
@@ -353,7 +447,7 @@ namespace Particles
 		}
 	}
 
-	void OnStep(RE::Actor* a_actor, const RE::NiPoint3& a_foot, RE::MATERIAL_ID a_material)
+	void OnStep(RE::Actor* a_actor, const RE::NiPoint3& a_foot, const char* a_footNode, RE::MATERIAL_ID a_material)
 	{
 		if (!enabled) {
 			return;
@@ -362,7 +456,7 @@ namespace Particles
 		if (!surface || !Settings::IsOn(*surface) || !g_profiles[static_cast<std::size_t>(*surface)].enabled) {
 			return;
 		}
-		Spawn(a_actor, a_foot, *surface, "step");
+		Spawn(a_actor, a_foot, a_footNode, *surface, "step");
 	}
 
 	void PuffNow(Settings::Surface a_surface)
@@ -377,7 +471,7 @@ namespace Particles
 			if (const auto node = player->Get3D(false)->GetObjectByName(kRightFoot)) {
 				foot = node->world.translate;
 			}
-			Spawn(player, foot, a_surface, "button");
+			Spawn(player, foot, kRightFoot.c_str(), a_surface, "button");
 		});
 	}
 

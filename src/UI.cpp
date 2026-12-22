@@ -103,6 +103,36 @@ namespace UI
 				}
 				ImGui::SetItemTooltip("Turns every puff. If puffs don't go straight behind you, find the value that fixes it\nand tell me (0 = my calculation). Not saved.");
 
+				// How puffs are spawned (debug, not saved).
+				static constexpr const char* kMethods[]{ "Impact (engine route)", "Direct" };
+				static constexpr const char* kOrients[]{ "Surface normal", "Projectile vector", "Reflected" };
+				const auto Pick = [](const char* a_label, const char* const* a_names, int a_count, int a_current, float a_width) {
+					int chosen = a_current;
+					ImGui::SetNextItemWidth(a_width);
+					if (ImGui::BeginCombo(a_label, a_names[a_current])) {
+						for (int i = 0; i < a_count; ++i) {
+							if (ImGui::Selectable(a_names[i], i == a_current)) {
+								chosen = i;
+							}
+						}
+						ImGui::EndCombo();
+					}
+					return chosen;
+				};
+				Particles::method = static_cast<Particles::Method>(Pick("Method", kMethods, 2, static_cast<int>(Particles::method.load()), 180.0f));
+				ImGui::SetItemTooltip("Impact: plays the puff like the game plays arrow dust (many at once expected).\nDirect: the earlier spawn call. Not saved.");
+				if (Particles::method == Particles::Method::Impact) {
+					ImGui::SameLine();
+					Particles::orientation = Pick("Orientation", kOrients, 3, Particles::orientation.load(), 150.0f);
+					ImGui::SetItemTooltip("How the engine turns the impact's puff. Projectile vector follows the pick ray,\nwhich leans backwards by Back tilt. Not saved.");
+					ImGui::SameLine();
+					float tilt = Particles::backTilt;
+					ImGui::SetNextItemWidth(120.0f);
+					if (ImGui::SliderFloat("Back tilt", &tilt, 0.0f, 2.0f, "%.2f")) {
+						Particles::backTilt = tilt;
+					}
+				}
+
 				static bool followGround = true;
 				static int  surfaceIndex = 0;
 				if (followGround) {

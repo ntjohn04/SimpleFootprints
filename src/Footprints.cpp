@@ -212,7 +212,7 @@ namespace Footprints
 
 			if (!a_test) {
 				RecordStride(a_foot, pos);
-				Particles::OnStep(player, pos, land);  // footstep puffs (lab stage)
+				Particles::OnStep(player, pos, kFootNodeNames[a_foot], land);  // footstep puffs (lab stage)
 				if (const auto& lastPrint = g_lastPrintPos[a_foot]) {
 					const float d = HorizontalDistance(*lastPrint, pos);
 					if (d < Settings::minSpacing) {
