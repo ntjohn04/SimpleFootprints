@@ -7,4 +7,5 @@ namespace PuffLayout
 	inline constexpr std::size_t kColorModifier = 2673;  // BSPSysSimpleColorModifier: fadeIn, fadeOut, color1End, color2Start, color2End, color3Start, colors[3][4]
 	inline constexpr std::size_t kBirthRate = 2323;  // NiFloatInterpolator value of the emitter controller (particles per second while active, 1/15 s)
 	inline constexpr std::size_t kFileSize = 6182;  // size of puff_raw.nif
+	inline constexpr std::size_t kLabSlots = 128;  // lab/slot_###.nif files shipped for the lab to rewrite
 }

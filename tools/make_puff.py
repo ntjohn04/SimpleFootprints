@@ -3,6 +3,7 @@
 Keeps only its ground-dust particle system: the debris-bits and wood-chip systems are detached from the root
 (their child links set to none; no other structural change). Writes
     data/Meshes/SimpleFootprints/puff_raw.nif   the stripped model
+    data/Meshes/SimpleFootprints/lab/slot_###.nif  copies the in-game lab rewrites (new files are not seen in game)
     src/PuffLayout.h                            byte offsets of the values the plugin patches into copies of it
 The plugin never edits a loaded model (pre-loading one with BSModelDB stops the engine spawning it): it writes
 patched copies of puff_raw.nif per surface and spawns those.
@@ -22,6 +23,7 @@ VANILLA = ROOT / "ref" / "vanilla" / "impactarrowwood.nif"
 OUT = ROOT / "data" / "Meshes" / "SimpleFootprints"
 DEFAULT_DATA = Path(r"C:\Program Files (x86)\Steam\steamapps\common\Skyrim Special Edition\Data")
 KEEP = "GroundDust02-Emitter"
+LAB_SLOTS = 128  # the game only loads model files that existed at launch, so the lab rewrites these in place
 
 
 def ensure_vanilla(data_dir):
@@ -78,7 +80,7 @@ def field_offsets(puff):
     speed, = struct.unpack_from("<f", puff, emitter)
     birth, = struct.unpack_from("<f", puff, rate)
     assert abs(speed - 9.0) < 1e-4 and abs(birth - 60.0) < 1e-4, "unexpected vanilla values: layout changed?"
-    return {"kEmitter": emitter, "kColorModifier": colors, "kBirthRate": rate, "kFileSize": len(puff)}
+    return {"kEmitter": emitter, "kColorModifier": colors, "kBirthRate": rate, "kFileSize": len(puff), "kLabSlots": LAB_SLOTS}
 
 
 def write_layout(offsets):
@@ -88,6 +90,7 @@ def write_layout(offsets):
         "kColorModifier": "BSPSysSimpleColorModifier: fadeIn, fadeOut, color1End, color2Start, color2End, color3Start, colors[3][4]",
         "kBirthRate": "NiFloatInterpolator value of the emitter controller (particles per second while active, 1/15 s)",
         "kFileSize": "size of puff_raw.nif",
+        "kLabSlots": "lab/slot_###.nif files shipped for the lab to rewrite",
     }
     for key, value in offsets.items():
         lines.append(f"\tinline constexpr std::size_t {key} = {value};  // {notes[key]}")
@@ -100,11 +103,14 @@ def main():
     ensure_vanilla(data_dir)
     puff = build_puff()
     OUT.mkdir(parents=True, exist_ok=True)
-    for old in OUT.glob("*.nif"):
+    for old in list(OUT.glob("*.nif")) + list((OUT / "lab").glob("*.nif")):
         old.unlink()
     (OUT / "puff_raw.nif").write_bytes(puff)
+    (OUT / "lab").mkdir(exist_ok=True)
+    for slot in range(LAB_SLOTS):
+        (OUT / "lab" / f"slot_{slot:03}.nif").write_bytes(puff)
     write_layout(field_offsets(puff))
-    print(f"wrote {(OUT / 'puff_raw.nif').relative_to(ROOT)} and src/PuffLayout.h")
+    print(f"wrote {(OUT / 'puff_raw.nif').relative_to(ROOT)}, {LAB_SLOTS} lab slots and src/PuffLayout.h")
 
 
 if __name__ == "__main__":

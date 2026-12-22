@@ -4,7 +4,6 @@
 #include "PuffLayout.h"
 
 #include <cstring>
-#include <deque>
 #include <chrono>
 #include <filesystem>
 #include <mutex>
@@ -37,10 +36,8 @@ namespace Particles
 
 		std::array<Profile, Settings::kSurfaceCount>         g_profiles{};
 		std::array<LabModel, Settings::kSurfaceCount>        g_models{};
-		std::deque<std::string>                              g_paths;  // engine keeps these pointers: never freed
 		std::vector<char>                                    g_raw;
 		bool                                                 g_rawLoaded = false;
-		int                                                  g_generation = 0;
 		using Clock = std::chrono::steady_clock;
 		struct Live
 		{
@@ -84,13 +81,6 @@ namespace Particles
 				g_raw.clear();
 				return false;
 			}
-			// Copies from an earlier session are no longer used.
-			std::error_code ec;
-			for (const auto& entry : std::filesystem::directory_iterator(kLabFolder, ec)) {
-				if (entry.path().extension() == ".nif") {
-					std::filesystem::remove(entry.path(), ec);
-				}
-			}
 			return true;
 		}
 
@@ -125,33 +115,47 @@ namespace Particles
 			return bytes;
 		}
 
+		// The game only loads model files that existed when it started (files created later are never found), so the
+		// lab rewrites a fixed pool of shipped files in place, taking the next kMaxAlive of them for each profile
+		// change. Cycling through the whole pool keeps a reused file's old model long out of the engine's cache.
+		const std::string& SlotPath(std::size_t a_slot)
+		{
+			static const auto paths = [] {
+				std::array<std::string, PuffLayout::kLabSlots> all;
+				for (std::size_t i = 0; i < all.size(); ++i) {
+					all[i] = std::format("SimpleFootprints\\lab\\slot_{:03}.nif", i);
+				}
+				return all;
+			}();
+			return paths[a_slot];
+		}
+
 		// The next model copy for a_surface's current profile, written first if the profile changed.
 		const std::string* ModelFor(Surface a_surface)
 		{
-			auto&       model = g_models[static_cast<std::size_t>(a_surface)];
-			const auto& profile = g_profiles[static_cast<std::size_t>(a_surface)];
+			static std::size_t nextSlot = 0;
+			auto&              model = g_models[static_cast<std::size_t>(a_surface)];
+			const auto&        profile = g_profiles[static_cast<std::size_t>(a_surface)];
 			if (!model.paths[0] || model.writtenFrom != profile) {
 				if (!LoadRaw()) {
 					return nullptr;
 				}
-				std::error_code ec;
-				std::filesystem::create_directories(kLabFolder, ec);
 				const auto bytes = Patched(profile);
-				const int  generation = g_generation++;
-				for (std::size_t copy = 0; copy < model.paths.size(); ++copy) {
-					const auto    name = std::format("puff_{}_{}_{}.nif", SurfaceName(a_surface), generation, copy);
-					std::ofstream out(std::filesystem::path(kLabFolder) / name, std::ios::binary | std::ios::trunc);
+				for (auto& path : model.paths) {
+					const std::size_t slot = nextSlot++ % PuffLayout::kLabSlots;
+					const auto        file = std::format("{}/slot_{:03}.nif", kLabFolder, slot);
+					std::ofstream     out(file, std::ios::binary | std::ios::trunc);
 					out.write(bytes.data(), static_cast<std::streamsize>(bytes.size()));
 					if (!out) {
-						logger::error("Could not write puff model {}/{}", kLabFolder, name);
+						logger::error("Could not write puff model {}", file);
 						model.paths[0] = nullptr;
 						return nullptr;
 					}
-					model.paths[copy] = &g_paths.emplace_back("SimpleFootprints\\lab\\" + name);
+					path = &SlotPath(slot);
 				}
 				model.writtenFrom = profile;
 				model.next = 0;
-				logger::debug("  wrote {} puff models for {} (generation {})", model.paths.size(), SurfaceName(a_surface), generation);
+				logger::debug("  wrote {} puff models for {} ({} .. {})", model.paths.size(), SurfaceName(a_surface), *model.paths.front(), *model.paths.back());
 			}
 			const auto path = model.paths[model.next];
 			model.next = (model.next + 1) % model.paths.size();
