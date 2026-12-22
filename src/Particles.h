@@ -48,7 +48,9 @@ namespace Particles
 	{
 		Vanilla,      // Effects\ImpactEffects\ImpactArrowWood.nif from the game
 		VanillaCopy,  // the same file, unchanged, at SimpleFootprints\vanilla_copy.nif
-		StrippedRaw,  // our stripped model at SimpleFootprints\puff_raw.nif
+		StrippedRaw,      // our stripped model at SimpleFootprints\puff_raw.nif
+		Preloaded,        // stripped, pre-loaded with BSModelDB::Demand first, not edited
+		PreloadedEdited,  // stripped, pre-loaded and given the snow profile
 	};
 	void PuffControl(Control a_control);
 

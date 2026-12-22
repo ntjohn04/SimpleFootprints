@@ -404,15 +404,31 @@ namespace Particles
 	void PuffControl(Control a_control)
 	{
 		// Paths stay alive for the session (see Place). The raw and copied models are never edited.
-		static const std::array<std::string, 3> kPaths{
+		static const std::array<std::string, 5> kPaths{
 			"Effects\\ImpactEffects\\ImpactArrowWood.nif",  // vanilla effect, from the game's archive
 			"SimpleFootprints\\vanilla_copy.nif",             // the same file, unchanged, in our folder
 			"SimpleFootprints\\puff_raw.nif",                 // our stripped model, never edited
+			"SimpleFootprints\\puff_test_a.nif",              // stripped, pre-loaded by us, not edited
+			"SimpleFootprints\\puff_test_b.nif",              // stripped, pre-loaded by us and edited
 		};
-		static const std::array<std::string, 3> kLabels{ "control vanilla", "control vanilla copy", "control stripped raw" };
+		static const std::array<std::string, 5> kLabels{ "control vanilla", "control vanilla copy", "control stripped raw",
+			"test pre-loaded", "test pre-loaded+edited" };
+		static std::array<RE::NiPointer<RE::NiNode>, 5> preloaded;
 		const auto i = static_cast<std::size_t>(a_control);
 		AtRightFoot([i](RE::Actor* a_player, const RE::NiPoint3& a_foot) {
 			CheckClones();
+			const auto control = static_cast<Control>(i);
+			if (control == Control::Preloaded || control == Control::PreloadedEdited) {
+				if (!preloaded[i]) {
+					RE::BSModelDB::DBTraits::ArgsType args{};
+					const auto result = RE::BSModelDB::Demand(kPaths[i].c_str(), preloaded[i], args);
+					logger::info("Pre-loaded '{}' -> {} (error code {})", kPaths[i], preloaded[i] ? "ok" : "FAILED", static_cast<int>(result));
+				}
+				if (control == Control::PreloadedEdited && preloaded[i]) {
+					const float heading = a_player->GetAngleZ();
+					Apply(preloaded[i].get(), g_profiles[static_cast<std::size_t>(Surface::Snow)], std::atan2(-std::cos(heading), -std::sin(heading)));
+				}
+			}
 			Place(a_player, a_foot, kPaths[i], 3.0f, 2.0f, -1.0f, kLabels[i]);
 		});
 	}

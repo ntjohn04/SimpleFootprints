@@ -105,7 +105,7 @@ namespace UI
 				if (ImGui::Checkbox("Apply lab edits", &edits)) {
 					Particles::applyEdits = edits;
 				}
-				ImGui::SetItemTooltip("Off = puffs use the model exactly as loaded (sliders ignored). Debug.");
+				ImGui::SetItemTooltip("Off = puffs use the model exactly as loaded (sliders ignored). Debug, not saved.");
 
 				static bool followGround = true;
 				static int  surfaceIndex = 0;
@@ -186,6 +186,15 @@ namespace UI
 					Particles::PuffControl(Particles::Control::StrippedRaw);
 				}
 				ImGui::SetItemTooltip("Our dust-only model, never touched by the sliders.");
+				if (ImGui::Button("Pre-loaded")) {
+					Particles::PuffControl(Particles::Control::Preloaded);
+				}
+				ImGui::SetItemTooltip("Stripped model, loaded by the plugin first, not edited.");
+				ImGui::SameLine();
+				if (ImGui::Button("Pre-loaded + edited")) {
+					Particles::PuffControl(Particles::Control::PreloadedEdited);
+				}
+				ImGui::SetItemTooltip("Stripped model, loaded by the plugin first and given the snow settings.");
 				ImGui::SameLine();
 				if (ImGui::Button("Reset surface")) {
 					p = Particles::DefaultProfile(static_cast<Settings::Surface>(surfaceIndex));

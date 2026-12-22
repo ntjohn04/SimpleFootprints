@@ -78,7 +78,8 @@ def main():
         for n in range(COPIES):
             (OUT / f"puff_{surface}_{n}.nif").write_bytes(puff)
     # Debug controls for the lab (never edited by the plugin): the stripped model and the untouched vanilla file.
-    (OUT / "puff_raw.nif").write_bytes(puff)
+    for name in ("puff_raw", "puff_test_a", "puff_test_b"):
+        (OUT / f"{name}.nif").write_bytes(puff)
     (OUT / "vanilla_copy.nif").write_bytes(VANILLA.read_bytes())
     print(f"wrote {len(SURFACES) * COPIES} puff models + 2 controls to {OUT.relative_to(ROOT)}")
 
