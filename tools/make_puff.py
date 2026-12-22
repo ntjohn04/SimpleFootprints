@@ -29,7 +29,7 @@ OUT = ROOT / "data" / "Meshes" / "SimpleFootprints"
 DEFAULT_DATA = Path(r"C:\Program Files (x86)\Steam\steamapps\common\Skyrim Special Edition\Data")
 KEEP = "GroundDust02-Emitter"
 
-COPIES = 4  # per surface and state, for per-step variety in count and opacity
+COPIES = 2  # per surface and state: the low and high end of the count and opacity ranges, picked at random per step
 
 # Tuned in game. Ranges are (min, max); count and opacity are picked per puff (spread over the copies), the rest per
 # particle by the engine (centre +- half range).

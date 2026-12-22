@@ -20,7 +20,6 @@ namespace Particles
 		std::array<RE::BGSImpactData*, kSurfaceCount> g_impacts{};
 		RE::BGSImpactDataSet*                         g_set{ nullptr };
 
-		std::array<int, kStateCount>      g_nextCopy{};
 		std::vector<Clock::time_point>    g_live;            // expiry of each puff alive (main thread)
 		std::atomic<int>                  g_alive{ 0 };
 		std::atomic<float>                g_lastSpeed{ 0.0f };
@@ -29,7 +28,7 @@ namespace Particles
 		std::mt19937                      g_rng{ std::random_device{}() };
 
 		// ---- model files ------------------------------------------------------------------------------------------
-		// Baked by tools/make_puff.py: kCopies files per surface and state, differing in particle count and opacity.
+		// Baked by tools/make_puff.py: kCopies files per surface and state (low and high particle count and opacity).
 		// The engine keeps the path pointers we pass, so they live for the whole session.
 
 		const std::string& ModelPath(int a_surface, int a_state, int a_copy)
@@ -105,7 +104,8 @@ namespace Particles
 			if (!g_set || g_set->impactMap.empty() || PruneAndCountAlive() >= kMaxAlive) {
 				return false;
 			}
-			const int   copy = g_nextCopy[a_state]++ % PuffData::kCopies;
+			// Copies differ in particle count and opacity; a random one per step avoids a big/small rhythm.
+			const int   copy = std::uniform_int_distribution<int>(0, PuffData::kCopies - 1)(g_rng);
 			const float duration = PuffData::kStates[a_state].maxLife + 0.5f;
 			for (int s = 0; s < kSurfaceCount; ++s) {
 				g_impacts[s]->SetModel(ModelPath(s, a_state, copy).c_str());
