@@ -33,7 +33,6 @@ namespace Creatures
 			{ "\\bear\\", kPaw, 1.1f, { "NPC LArmPalm", "NPC RArmPalm" }, kFront, kFull, true },
 			{ "\\sabrecat\\", kPaw, 0.9f, { "Sabrecat_LeftHand[LHnd]", "Sabrecat_RightHand[RHnd]" }, kFront, kFull, true },
 			{ "\\skeever\\", kPaw, 0.35f, { "LArm_Palm", "RArm_Palm" }, kFront, kNone, true },
-			{ "\\chicken\\", kBirdClaw, 0.35f, { "LeftAnkle", "RightAnkle" }, kAny, kNone, true },
 			{ "\\hagraven\\", kBirdClaw, 0.8f, { "NPC L Foot [Lft ]", "NPC R Foot [Lft ]" }, kLeftRight, kSmall, false },
 		};
 
