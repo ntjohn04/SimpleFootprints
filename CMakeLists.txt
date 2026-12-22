@@ -2,7 +2,7 @@ cmake_minimum_required(VERSION 3.25)
 
 project(
 	SimpleFootprints
-	VERSION 0.18.1
+	VERSION 0.19.0
 	LANGUAGES CXX
 )
 
@@ -24,6 +24,8 @@ add_commonlibsse_plugin(
 	USE_ADDRESS_LIBRARY
 	SOURCES
 		src/main.cpp
+		src/Creatures.cpp
+		src/Creatures.h
 		src/Footprints.cpp
 		src/Footprints.h
 		src/Particles.cpp

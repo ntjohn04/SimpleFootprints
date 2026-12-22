@@ -73,9 +73,9 @@ namespace UI
 			Checkbox("Landing puff", Settings::landingPuff);
 			ImGui::SetItemTooltip("A bigger puff when you land from a jump.");
 
-			ImGui::SeparatorText("NPCs");
-			Checkbox("NPC footprints", Settings::npcFootprints);
-			ImGui::SetItemTooltip("Footprints and puffs for nearby people (within about 58 m),\nusing the same surface and puff settings as yours.");
+			ImGui::SeparatorText("NPCs and creatures");
+			Checkbox("NPC & creature footprints", Settings::npcFootprints);
+			ImGui::SetItemTooltip("Footprints and puffs for nearby people and animals (within about 58 m),\nusing the same surface and puff settings as yours.");
 
 			ImGui::SeparatorText("Status");
 			const auto stats = Footprints::GetStats();
@@ -90,7 +90,7 @@ namespace UI
 				puffs.lastState >= 0 ? kStateNames[puffs.lastState] : "no puff", puffs.stateSpeeds[0], puffs.stateSpeeds[1], puffs.stateSpeeds[2]);
 			ImGui::SetItemTooltip("Puffs follow your real speed, blended between the speeds the game uses for\nyour walk, run and sprint (learned as you move). Sneaking makes no puffs.");
 			ImGui::TextDisabled("Footprints placed: %u   Puffs alive: %d / %d", stats.placed, puffs.alive, Particles::kMaxAlive);
-			ImGui::TextDisabled("NPC footprints placed: %u   NPC puffs alive: %d / %d", stats.npcPlaced, puffs.npcAlive, Particles::kMaxAliveNpc);
+			ImGui::TextDisabled("NPC & creature prints placed: %u   Their puffs alive: %d / %d", stats.npcPlaced, puffs.npcAlive, Particles::kMaxAliveNpc);
 
 			ImGui::Separator();
 			if (ImGui::Button("Restore defaults")) {

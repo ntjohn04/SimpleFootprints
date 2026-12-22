@@ -330,7 +330,8 @@ def main():
     SRC.mkdir(exist_ok=True)
     OUT.mkdir(parents=True, exist_ok=True)
     for old in OUT.glob("*.dds"):
-        old.unlink()  # drop textures from earlier layouts
+        if not old.name.startswith("creature_"):  # creature prints come from make_creature_prints.py
+            old.unlink()  # drop textures from earlier layouts
     textures = {}
     written = 0
     for ki, kind in enumerate(KINDS):

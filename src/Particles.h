@@ -19,7 +19,9 @@ namespace Particles
 
 	// Main thread: a planted foot (a_footNode is the foot bone's name) and a jump landing. NPCs use the speeds learned
 	// from the player and their own budget.
-	void OnStep(RE::Actor* a_actor, const char* a_footNode);
+	// a_small: always the low-end variant (bare feet, medium creatures). a_flagSpeed: walk/run/sprint straight from
+	// the actor's flags (creatures move at their own speeds).
+	void OnStep(RE::Actor* a_actor, const char* a_footNode, bool a_small, bool a_flagSpeed);
 	void OnLanding(RE::Actor* a_actor, const char* const (&a_footNodes)[2]);
 
 	struct Stats

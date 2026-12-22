@@ -1,4 +1,4 @@
-"""Creature print shapes for Simple Footprints (review stage: not shipped yet).
+"""Creature print textures for Simple Footprints.
 
 Same look as the humanoid prints (tools/make_footprints.py does the depth -> diffuse / normal work); only the shapes
 are new. One grayscale DEPTH image per shape in textures_src/, white = pressed deepest, FRONT of the foot at the
@@ -6,6 +6,8 @@ BOTTOM (as the humanoid prints: the engine points a decal's top back along the w
 these prints are roughly round; the plugin will size each creature's decal.
 
     creature_{shape}_depth.png    edit freely (keep it square) and re-run; missing files are regenerated
+    data/Textures/SimpleFootprints/creature_{shape}.dds, creature_{shape}_n.dds   (shapes listed in SHAPES; the
+                                  plugin's Creatures::kCreatureShapeFiles must match)
     preview_creatures.png         trail per shape on snow, dirt and sand
 
 Usage: .venv/Scripts/python.exe -I tools/make_creature_prints.py [--regenerate]
@@ -128,8 +130,8 @@ SHAPES = {
     "cloven_hoof": cloven_hoof,
     "paw": paw,
     "bird_claw": bird_claw,
-    "big_round_pad": big_round_pad,
 }
+UNUSED = {"big_round_pad": big_round_pad}  # drawn, not shipped (only right at an exact size)
 
 
 def load_or_make(shape, regenerate):
@@ -176,6 +178,12 @@ def main():
     for shape in SHAPES:
         depth = load_or_make(shape, regenerate)
         textures[shape] = (mf.make_diffuse(depth, "barefoot", 1.0, seed=201), mf.make_normal(depth))
+        mf.write_dds(mf.OUT / f"creature_{shape}.dds", textures[shape][0])
+        mf.write_dds(mf.OUT / f"creature_{shape}_n.dds", textures[shape][1])
+    for old in mf.OUT.glob("creature_*.dds"):
+        if old.stem.removesuffix("_n").removeprefix("creature_") not in SHAPES:
+            old.unlink()
+    print(f"wrote {2 * len(SHAPES)} DDS files to {mf.OUT.relative_to(mf.ROOT)}")
     make_preview(textures)
 
 

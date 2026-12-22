@@ -133,7 +133,7 @@ namespace Settings
 		out << "; A bigger puff when landing from a jump.\n"
 			<< "bLandingPuff = " << (landingPuff ? 1 : 0) << "\n"
 			<< "\n[NPCs]\n"
-			<< "; Footprints and puffs for nearby humanoid NPCs (same surfaces and puff toggles as yours).\n"
+			<< "; Footprints and puffs for nearby NPCs and animals (same surfaces and puff toggles as yours).\n"
 			<< "bNPCFootprints = " << (npcFootprints ? 1 : 0) << "\n";
 	}
 

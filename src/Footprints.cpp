@@ -1,5 +1,6 @@
 #include "Footprints.h"
 
+#include "Creatures.h"
 #include "Particles.h"
 
 #include <chrono>
@@ -72,6 +73,32 @@ namespace Footprints
 			{ MakePrint("footwear", "r", true), MakePrint("footwear", "l", true) },
 		} };
 
+		// Creature prints (Creatures::kCreatureShapeFiles order): one symmetric square texture for both feet and every
+		// surface. Made by tools/make_creature_prints.py.
+		std::array<Print, Creatures::kCreatureShapeCount> g_creaturePrints = [] {
+			std::array<Print, Creatures::kCreatureShapeCount> prints;
+			for (std::size_t i = 0; i < prints.size(); ++i) {
+				const auto base = "SimpleFootprints\\creature_"s + Creatures::kCreatureShapeFiles[i];
+				prints[i].normal = base + "_n.dds";
+				prints[i].looks.push_back({ base + ".dds" });
+			}
+			return prints;
+		}();
+
+		std::vector<Print*> AllPrints()
+		{
+			std::vector<Print*> all;
+			for (auto& kind : g_prints) {
+				for (auto& print : kind) {
+					all.push_back(&print);
+				}
+			}
+			for (auto& print : g_creaturePrints) {
+				all.push_back(&print);
+			}
+			return all;
+		}
+
 		// Which of a print's looks a material uses.
 		const Variant& LookFor(const Print& a_print, RE::MATERIAL_ID a_material)
 		{
@@ -100,11 +127,10 @@ namespace Footprints
 		std::atomic<double>                g_lastLandingTime{ 0.0 };
 		std::atomic<std::uint32_t>         g_npcPlaced{ 0 };
 
-		// NPCs: humanoids only (ActorTypeNPC, Skyrim.esm), within this distance of the player. No spacing rule or
-		// per-actor memory: each step just prints and puffs, which is plenty for the background.
-		constexpr RE::FormID kActorTypeNPC = 0x00013794;
-		constexpr float      kNpcRange = 4096.0f;  // game units (~58 m)
-		RE::BGSKeyword*      g_npcKeyword{ nullptr };
+		// NPCs and creatures (see Creatures.h) within this distance of the player. No spacing rule or per-actor
+		// memory: each step just prints and puffs, which is plenty for the background.
+		constexpr float kNpcRange = 4096.0f;  // game units (~58 m)
+		constexpr int   kLowerFoot = 2;       // a creature step that doesn't say which foot: the lower one
 
 		// Main thread only.
 		std::array<std::optional<RE::NiPoint3>, 2> g_lastPrintPos{};  // last placed print, for the spacing rule
@@ -186,23 +212,29 @@ namespace Footprints
 		}
 
 		// The engine casts from the foot bone straight down and places the set's decal for the material hit.
-		bool PlayAtFoot(RE::Actor* a_actor, Foot a_foot)
+		// a_size scales the player's print length; a_widthRatio is width : length.
+		bool PlayPrint(RE::Actor* a_actor, Print& a_print, const char* a_footNode, float a_size, float a_widthRatio)
 		{
 			const auto impacts = RE::BGSImpactManager::GetSingleton();
-			auto&      print = g_prints[CurrentKind(a_actor)][a_foot];
-			const auto set = print.soft;
+			const auto set = a_print.soft;
 			if (!impacts || !set) {
 				return false;
 			}
-			for (auto& look : print.looks) {
+			const float length = Settings::size * a_size;
+			for (auto& look : a_print.looks) {
 				if (look.impact) {
 					auto& d = look.impact->dData.data;
-					d.decalMinHeight = d.decalMaxHeight = Settings::size;
-					d.decalMinWidth = d.decalMaxWidth = Settings::size * kWidthRatio;
+					d.decalMinHeight = d.decalMaxHeight = length;
+					d.decalMinWidth = d.decalMaxWidth = length * a_widthRatio;
 				}
 			}
 			RE::NiPoint3 down{ 0.0f, 0.0f, -1.0f };
-			return impacts->PlayImpactEffect(a_actor, set, kFootNodeNames[a_foot], down, kPickLength, false, false);
+			return impacts->PlayImpactEffect(a_actor, set, a_footNode, down, kPickLength, false, false);
+		}
+
+		bool PlayAtFoot(RE::Actor* a_actor, Foot a_foot)
+		{
+			return PlayPrint(a_actor, g_prints[CurrentKind(a_actor)][a_foot], kFootNodeNames[a_foot], 1.0f, kWidthRatio);
 		}
 
 		void HandleStep(Foot a_foot)
@@ -217,7 +249,7 @@ namespace Footprints
 			g_lastMaterial = land;
 			g_ground = GroundAt(player, pos);
 
-			Particles::OnStep(player, kFootNodeNames[a_foot]);
+			Particles::OnStep(player, kFootNodeNames[a_foot], CurrentKind(player) == kBarefoot, false);
 			if (const auto& lastPrint = g_lastPrintPos[a_foot]) {
 				const float d = HorizontalDistance(*lastPrint, pos);
 				if (d < Settings::minSpacing) {
@@ -239,26 +271,85 @@ namespace Footprints
 				std::this_thread::get_id() == g_mainThread ? "" : "  [NOT MAIN THREAD]");
 		}
 
-		// An NPC's step: print and puff, if it's still loaded by the time this main-thread task runs.
-		void HandleNpcStep(const RE::ActorHandle& a_handle, Foot a_foot)
+		// An NPC's or creature's step: print and puff, if it's still loaded by the time this main-thread task runs.
+		// a_foot: kLeft, kRight or kLowerFoot. Missing bones (an unexpected skeleton) mean nothing happens.
+		void HandleNpcStep(const RE::ActorHandle& a_handle, const Creatures::Profile* a_profile, int a_foot)
 		{
 			const auto actor = a_handle.get();
-			if (!actor || !actor->GetParentCell() || !actor->Get3D(false) || actor->IsGhost()) {
+			const auto root = actor ? actor->Get3D(false) : nullptr;
+			if (!root || !actor->GetParentCell() || actor->IsGhost()) {
 				return;
 			}
-			Particles::OnStep(actor.get(), kFootNodeNames[a_foot]);
-			if (PlayAtFoot(actor.get(), a_foot)) {
+			const auto& profile = *a_profile;
+			RE::NiAVObject* nodes[2]{ root->GetObjectByName(profile.feet[0]), root->GetObjectByName(profile.feet[1]) };
+			int foot = a_foot;
+			if (foot == kLowerFoot) {
+				if (!nodes[0] || !nodes[1]) {
+					return;
+				}
+				foot = nodes[0]->world.translate.z <= nodes[1]->world.translate.z ? kLeft : kRight;
+			}
+			if (!nodes[foot]) {
+				return;
+			}
+
+			using enum Creatures::Shape;
+			Print* print = nullptr;
+			float  width = 1.0f;
+			bool   barefoot = false;
+			switch (profile.shape) {
+			case kHumanoid:
+				barefoot = CurrentKind(actor.get()) == Kind::kBarefoot;
+				print = &g_prints[barefoot ? Kind::kBarefoot : Kind::kFootwear][foot];
+				width = kWidthRatio;
+				break;
+			case kFootwear:
+				print = &g_prints[Kind::kFootwear][foot];
+				width = kWidthRatio;
+				break;
+			case kBarefoot:
+				print = &g_prints[Kind::kBarefoot][foot];
+				width = kWidthRatio;
+				break;
+			default:
+				print = &g_creaturePrints[static_cast<std::size_t>(profile.shape) - static_cast<std::size_t>(kHorseHoof)];
+				break;
+			}
+
+			if (profile.puff != Creatures::Puff::kNone) {
+				const bool lowEnd = profile.puff == Creatures::Puff::kSmall || barefoot;
+				Particles::OnStep(actor.get(), profile.feet[foot], lowEnd, profile.flagSpeed);
+			}
+			if (PlayPrint(actor.get(), *print, profile.feet[foot], Creatures::SizeOf(actor.get(), profile), width)) {
 				++g_npcPlaced;
 			}
 		}
 
-		bool NpcWanted(RE::Actor* a_actor)
+		// Worker thread: whether an NPC's or creature's footstep is wanted, and which foot it is.
+		std::optional<int> NpcFoot(RE::Actor* a_actor, std::string_view a_tag, const Creatures::Profile*& a_profile)
 		{
-			if (!Settings::npcFootprints || !g_npcKeyword || !a_actor->HasKeyword(g_npcKeyword)) {
-				return false;
+			if (!Settings::npcFootprints || ContainsNoCase(a_tag, "jump")) {
+				return std::nullopt;
 			}
 			const auto player = RE::PlayerCharacter::GetSingleton();
-			return player && a_actor->GetPosition().GetSquaredDistance(player->GetPosition()) < kNpcRange * kNpcRange;
+			if (!player || a_actor->GetPosition().GetSquaredDistance(player->GetPosition()) > kNpcRange * kNpcRange) {
+				return std::nullopt;
+			}
+			a_profile = Creatures::Find(a_actor);
+			if (!a_profile) {
+				return std::nullopt;
+			}
+			switch (a_profile->tags) {
+			case Creatures::Tags::kLeftRight:
+				if (const auto foot = FootFromTag(a_tag)) {
+					return static_cast<int>(*foot);
+				}
+				return std::nullopt;
+			case Creatures::Tags::kFront:  // ("FootFornt" is a vanilla typo in some deer animations)
+				return ContainsNoCase(a_tag, "front") || ContainsNoCase(a_tag, "fornt") ? std::optional<int>(kLowerFoot) : std::nullopt;
+			default:
+				return kLowerFoot;
+			}
 		}
 
 		// Landing from a jump: both feet print (no spacing rule) and, if enabled, a landing puff at each.
@@ -299,9 +390,9 @@ namespace Footprints
 				}
 				const std::string_view tag = a_event->tag.c_str();
 				if (!actor->IsPlayerRef()) {
-					const auto foot = NpcWanted(actor.get()) ? FootFromTag(tag) : std::nullopt;
-					if (foot) {
-						SKSE::GetTaskInterface()->AddUITask([h = a_event->actor, f = *foot] { HandleNpcStep(h, f); });
+					const Creatures::Profile* profile = nullptr;
+					if (const auto foot = NpcFoot(actor.get(), tag, profile)) {
+						SKSE::GetTaskInterface()->AddUITask([h = a_event->actor, profile, f = *foot] { HandleNpcStep(h, profile, f); });
 					}
 					return RE::BSEventNotifyControl::kContinue;
 				}
@@ -382,20 +473,18 @@ namespace Footprints
 
 			const auto vanilla = FindVanillaDecalSet();
 			const auto prefix = vanilla ? CalibratePathPrefix(vanilla) : std::nullopt;
-			for (auto& kind : g_prints) {
-				for (auto& print : kind) {
-					for (auto& look : print.looks) {
-						look.texture = CreateForm<RE::BGSTextureSet>();
-						if (!look.texture) {
-							logger::error("Could not create a footprint texture set");
-							return false;
-						}
-						look.texture->SetTexturePath(Tex::kDiffuse, look.diffuse.c_str());
-						look.texture->SetTexturePath(Tex::kNormal, print.normal.c_str());
-						if (prefix) {
-							look.texture->textureFileIDs[Tex::kDiffuse].GenerateFromPath((*prefix + look.diffuse).c_str());
-							look.texture->textureFileIDs[Tex::kNormal].GenerateFromPath((*prefix + print.normal).c_str());
-						}
+			for (const auto print : AllPrints()) {
+				for (auto& look : print->looks) {
+					look.texture = CreateForm<RE::BGSTextureSet>();
+					if (!look.texture) {
+						logger::error("Could not create a footprint texture set");
+						return false;
+					}
+					look.texture->SetTexturePath(Tex::kDiffuse, look.diffuse.c_str());
+					look.texture->SetTexturePath(Tex::kNormal, print->normal.c_str());
+					if (prefix) {
+						look.texture->textureFileIDs[Tex::kDiffuse].GenerateFromPath((*prefix + look.diffuse).c_str());
+						look.texture->textureFileIDs[Tex::kNormal].GenerateFromPath((*prefix + print->normal).c_str());
 					}
 				}
 			}
@@ -423,18 +512,16 @@ namespace Footprints
 		// Maps every enabled soft material type to each print's look for it. Main thread only.
 		void FillSets()
 		{
-			for (auto& kind : g_prints) {
-				for (auto& print : kind) {
-					if (!print.soft) {
-						continue;
-					}
-					print.soft->impactMap.clear();
-					for (const auto type : RE::TESDataHandler::GetSingleton()->GetFormArray<RE::BGSMaterialType>()) {
-						const auto surface = type ? Classify(type->materialID) : std::nullopt;
-						if (surface && Settings::IsOn(*surface)) {
-							if (const auto impact = LookFor(print, type->materialID).impact) {
-								print.soft->impactMap.insert_or_assign(type, impact);
-							}
+			for (const auto print : AllPrints()) {
+				if (!print->soft) {
+					continue;
+				}
+				print->soft->impactMap.clear();
+				for (const auto type : RE::TESDataHandler::GetSingleton()->GetFormArray<RE::BGSMaterialType>()) {
+					const auto surface = type ? Classify(type->materialID) : std::nullopt;
+					if (surface && Settings::IsOn(*surface)) {
+						if (const auto impact = LookFor(*print, type->materialID).impact) {
+							print->soft->impactMap.insert_or_assign(type, impact);
 						}
 					}
 				}
@@ -452,43 +539,42 @@ namespace Footprints
 			}
 			logger::info("Footprint impact based on vanilla decal impact {:08X}", vanilla->GetFormID());
 
-			for (auto& kind : g_prints) {
-				for (auto& print : kind) {
-					print.soft = CreateForm<RE::BGSImpactDataSet>();
-					if (!print.soft) {
-						logger::error("Could not create the footprint impact data sets");
+			for (const auto printPtr : AllPrints()) {
+				auto& print = *printPtr;
+				print.soft = CreateForm<RE::BGSImpactDataSet>();
+				if (!print.soft) {
+					logger::error("Could not create the footprint impact data sets");
+					return false;
+				}
+				for (auto& look : print.looks) {
+					const auto impact = look.impact = CreateForm<RE::BGSImpactData>();
+					if (!impact) {
+						logger::error("Could not create a footprint impact");
 						return false;
 					}
-					for (auto& look : print.looks) {
-						const auto impact = look.impact = CreateForm<RE::BGSImpactData>();
-						if (!impact) {
-							logger::error("Could not create a footprint impact");
-							return false;
-						}
-						// Vanilla placement settings; no model, sound or hazard, just our decal.
-						impact->data = vanilla->data;
-						impact->data.orient = RE::BGSImpactData::ORIENTATION::kSurfaceNormal;
-						impact->data.soundLevel = RE::SOUND_LEVEL::kSilent;
-						impact->data.flags.reset(RE::BGSImpactData::IMPACT_DATA_DATA::Flag::kNoDecalData);
-						impact->decalTextureSet = look.texture;
-						impact->decalTextureSet2 = nullptr;
-						impact->sound1 = nullptr;
-						impact->sound2 = nullptr;
-						impact->hazard = nullptr;
+					// Vanilla placement settings; no model, sound or hazard, just our decal.
+					impact->data = vanilla->data;
+					impact->data.orient = RE::BGSImpactData::ORIENTATION::kSurfaceNormal;
+					impact->data.soundLevel = RE::SOUND_LEVEL::kSilent;
+					impact->data.flags.reset(RE::BGSImpactData::IMPACT_DATA_DATA::Flag::kNoDecalData);
+					impact->decalTextureSet = look.texture;
+					impact->decalTextureSet2 = nullptr;
+					impact->sound1 = nullptr;
+					impact->sound2 = nullptr;
+					impact->hazard = nullptr;
 
-						// Decal block: vanilla values with our size, no parallax, low shininess, and the whole texture
-						// (vanilla decal textures are 2x2 sheets of variants; without kNoSubtextures only one quadrant shows).
-						impact->dData = vanilla->dData;
-						auto& d = impact->dData.data;
-						d.decalMinHeight = d.decalMaxHeight = Settings::size;
-						d.decalMinWidth = d.decalMaxWidth = Settings::size * kWidthRatio;
-						d.shininess = 10.0f;
-						d.flags = static_cast<RE::DECAL_DATA_DATA::Flag>(
-							(d.flags & ~RE::DECAL_DATA_DATA::kParallax) | RE::DECAL_DATA_DATA::kNoSubtextures);
-						d.color = { 255, 255, 255, 255 };
-						look.textureDecal = impact->dData;
-						look.texture->decalData = &look.textureDecal;
-					}
+					// Decal block: vanilla values with our size, no parallax, low shininess, and the whole texture
+					// (vanilla decal textures are 2x2 sheets of variants; without kNoSubtextures only one quadrant shows).
+					impact->dData = vanilla->dData;
+					auto& d = impact->dData.data;
+					d.decalMinHeight = d.decalMaxHeight = Settings::size;
+					d.decalMinWidth = d.decalMaxWidth = Settings::size * kWidthRatio;
+					d.shininess = 10.0f;
+					d.flags = static_cast<RE::DECAL_DATA_DATA::Flag>(
+						(d.flags & ~RE::DECAL_DATA_DATA::kParallax) | RE::DECAL_DATA_DATA::kNoSubtextures);
+					d.color = { 255, 255, 255, 255 };
+					look.textureDecal = impact->dData;
+					look.texture->decalData = &look.textureDecal;
 				}
 			}
 			const auto& d = g_prints[0][0].looks.front().impact->dData.data;
@@ -537,10 +623,6 @@ namespace Footprints
 		if (!manager) {
 			logger::error("BGSFootstepManager not found; footprints disabled");
 			return;
-		}
-		g_npcKeyword = RE::TESForm::LookupByID<RE::BGSKeyword>(kActorTypeNPC);
-		if (!g_npcKeyword) {
-			logger::warn("ActorTypeNPC keyword not found; NPC footprints disabled");
 		}
 		manager->AddEventSink(FootstepSink::GetSingleton());
 		logger::info("Listening for footsteps");

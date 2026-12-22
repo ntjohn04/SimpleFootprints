@@ -66,7 +66,7 @@ namespace Particles
 		// Walk, run or sprint for this step, or -1 for no puff (sneaking). The actor's own walk/run/sprint flag teaches
 		// the typical speed of each state; the puff itself follows the real speed between those, picking the faster
 		// state with a probability that rises with speed, so speeding up or slowing down blends over a few steps.
-		int PickState(RE::Actor* a_actor)
+		int PickState(RE::Actor* a_actor, bool a_flagSpeed)
 		{
 			const auto state = a_actor->AsActorState();
 			if (!state || state->IsSneaking()) {
@@ -75,6 +75,9 @@ namespace Particles
 			const bool  player = a_actor->IsPlayerRef();
 			const float speed = HorizontalSpeed(a_actor);
 			const int   flagged = state->IsSprinting() ? kSprint : (state->IsWalking() ? kWalk : kRun);
+			if (a_flagSpeed) {
+				return flagged;
+			}
 			if (player) {
 				g_lastSpeed = speed;
 			}
@@ -109,16 +112,15 @@ namespace Particles
 			return a_budget.alive;
 		}
 
-		bool Play(RE::Actor* a_actor, const char* a_footNode, int a_state)
+		bool Play(RE::Actor* a_actor, const char* a_footNode, int a_state, bool a_small)
 		{
 			auto& budget = a_actor->IsPlayerRef() ? g_player : g_npcs;
 			if (!g_set || g_set->impactMap.empty() || PruneAndCountAlive(budget) >= budget.max) {
 				return false;
 			}
 			// Copies differ in particle count and opacity (0 = low end); a random one per step avoids a big/small rhythm.
-			// Bare feet kick up less: always the low end.
-			const bool  barefoot = !a_actor->GetWornArmor(RE::BGSBipedObjectForm::BipedObjectSlot::kFeet);
-			const int   copy = barefoot ? 0 : std::uniform_int_distribution<int>(0, PuffData::kCopies - 1)(g_rng);
+			// Bare feet and medium creatures kick up less: always the low end.
+			const int   copy = a_small ? 0 : std::uniform_int_distribution<int>(0, PuffData::kCopies - 1)(g_rng);
 			const float duration = PuffData::kStates[a_state].maxLife + 0.5f;
 			for (int s = 0; s < kSurfaceCount; ++s) {
 				g_impacts[s]->SetModel(ModelPath(s, a_state, copy).c_str());
@@ -213,14 +215,14 @@ namespace Particles
 		SKSE::GetTaskInterface()->AddUITask([] { FillSet(); });
 	}
 
-	void OnStep(RE::Actor* a_actor, const char* a_footNode)
+	void OnStep(RE::Actor* a_actor, const char* a_footNode, bool a_small, bool a_flagSpeed)
 	{
-		const int state = PickState(a_actor);
+		const int state = PickState(a_actor, a_flagSpeed);
 		if (a_actor->IsPlayerRef()) {
 			g_lastState = state;
 		}
 		if (state >= 0) {
-			const bool played = Play(a_actor, a_footNode, state);
+			const bool played = Play(a_actor, a_footNode, state, a_small);
 			logger::debug("  puff {} -> {}", PuffData::kStates[state].name, played ? "played" : "none");
 		}
 	}
@@ -230,8 +232,9 @@ namespace Particles
 		if (!Settings::landingPuff) {
 			return;
 		}
+		const bool barefoot = !a_actor->GetWornArmor(RE::BGSBipedObjectForm::BipedObjectSlot::kFeet);
 		for (const auto node : a_footNodes) {
-			Play(a_actor, node, kSprint);
+			Play(a_actor, node, kSprint, barefoot);
 		}
 	}
 
