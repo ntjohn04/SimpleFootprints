@@ -79,7 +79,6 @@ namespace UI
 					ImGui::SameLine(static_cast<float>((i % 4 + 1) * 110));
 				}
 			}
-			ImGui::TextDisabled("Stone, wood, metal, ice, carpet and water never get footprints.");
 
 			ImGui::SeparatorText("Puffs");
 			for (std::size_t i = 0; i < Settings::kPuffSurfaceCount; ++i) {
@@ -87,7 +86,7 @@ namespace UI
 				if (Checkbox(label.c_str(), Settings::puffOn[i])) {
 					Particles::RefreshSurfaces();
 				}
-				ImGui::SameLine(static_cast<float>((i + 1) * 160));
+				ImGui::SameLine(0.0f, 24.0f);
 			}
 			Checkbox("Landing puff", Settings::landingPuff);
 			ImGui::SetItemTooltip("A bigger puff when you land from a jump.");
@@ -106,7 +105,6 @@ namespace UI
 				Settings::Save();
 				Particles::LookChanged();
 			}
-			ImGui::TextDisabled("Night and weather tint the puffs further, like the game's own blowing snow.");
 
 			ImGui::SeparatorText("Status");
 			const auto stats = Footprints::GetStats();
