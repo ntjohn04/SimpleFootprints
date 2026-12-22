@@ -20,8 +20,15 @@ namespace Particles
 		std::array<RE::BGSImpactData*, kSurfaceCount> g_impacts{};
 		RE::BGSImpactDataSet*                         g_set{ nullptr };
 
-		std::vector<Clock::time_point>    g_live;            // expiry of each puff alive (main thread)
-		std::atomic<int>                  g_alive{ 0 };
+		// Expiry of each puff alive (main thread), the player's and all NPCs' apart.
+		struct Budget
+		{
+			std::vector<Clock::time_point> live;
+			std::atomic<int>               alive{ 0 };
+			int                            max;
+		};
+		Budget g_player{ .max = kMaxAlive };
+		Budget g_npcs{ .max = kMaxAliveNpc };
 		std::atomic<float>                g_lastSpeed{ 0.0f };
 		std::atomic<int>                  g_lastState{ -1 };
 		std::array<std::atomic<float>, 3> g_stateSpeeds{};   // learned from the actor's own walk/run/sprint flags
@@ -65,10 +72,13 @@ namespace Particles
 			if (!state || state->IsSneaking()) {
 				return -1;
 			}
+			const bool  player = a_actor->IsPlayerRef();
 			const float speed = HorizontalSpeed(a_actor);
-			g_lastSpeed = speed;
-			const int flagged = state->IsSprinting() ? kSprint : (state->IsWalking() ? kWalk : kRun);
-			if (speed > 20.0f) {
+			const int   flagged = state->IsSprinting() ? kSprint : (state->IsWalking() ? kWalk : kRun);
+			if (player) {
+				g_lastSpeed = speed;
+			}
+			if (player && speed > 20.0f) {  // only the player teaches; NPCs move at near the same speeds
 				auto& learned = g_stateSpeeds[flagged];
 				learned = learned * 0.85f + speed * 0.15f;
 			}
@@ -91,17 +101,18 @@ namespace Particles
 
 		// ---- playing ----------------------------------------------------------------------------------------------
 
-		int PruneAndCountAlive()
+		int PruneAndCountAlive(Budget& a_budget)
 		{
 			const auto now = Clock::now();
-			std::erase_if(g_live, [&](const Clock::time_point& a_expires) { return a_expires <= now; });
-			g_alive = static_cast<int>(g_live.size());
-			return g_alive;
+			std::erase_if(a_budget.live, [&](const Clock::time_point& a_expires) { return a_expires <= now; });
+			a_budget.alive = static_cast<int>(a_budget.live.size());
+			return a_budget.alive;
 		}
 
 		bool Play(RE::Actor* a_actor, const char* a_footNode, int a_state)
 		{
-			if (!g_set || g_set->impactMap.empty() || PruneAndCountAlive() >= kMaxAlive) {
+			auto& budget = a_actor->IsPlayerRef() ? g_player : g_npcs;
+			if (!g_set || g_set->impactMap.empty() || PruneAndCountAlive(budget) >= budget.max) {
 				return false;
 			}
 			// Copies differ in particle count and opacity; a random one per step avoids a big/small rhythm.
@@ -118,8 +129,8 @@ namespace Particles
 			const auto impacts = RE::BGSImpactManager::GetSingleton();
 			const bool played = impacts && impacts->PlayImpactEffect(a_actor, g_set, a_footNode, direction, kPickLength, false, false);
 			if (played) {
-				g_live.push_back(Clock::now() + std::chrono::milliseconds(static_cast<int>(duration * 1000.0f)));
-				g_alive = static_cast<int>(g_live.size());
+				budget.live.push_back(Clock::now() + std::chrono::milliseconds(static_cast<int>(duration * 1000.0f)));
+				budget.alive = static_cast<int>(budget.live.size());
 			}
 			return played;
 		}
@@ -203,10 +214,12 @@ namespace Particles
 	void OnStep(RE::Actor* a_actor, const char* a_footNode)
 	{
 		const int state = PickState(a_actor);
-		g_lastState = state;
+		if (a_actor->IsPlayerRef()) {
+			g_lastState = state;
+		}
 		if (state >= 0) {
 			const bool played = Play(a_actor, a_footNode, state);
-			logger::debug("  puff {} at {:.0f} u/s -> {}", PuffData::kStates[state].name, g_lastSpeed.load(), played ? "played" : "none");
+			logger::debug("  puff {} -> {}", PuffData::kStates[state].name, played ? "played" : "none");
 		}
 	}
 
@@ -222,7 +235,7 @@ namespace Particles
 
 	Stats GetStats()
 	{
-		return { g_alive.load(), g_lastSpeed.load(), { g_stateSpeeds[0].load(), g_stateSpeeds[1].load(), g_stateSpeeds[2].load() },
+		return { g_player.alive.load(), g_npcs.alive.load(), g_lastSpeed.load(), { g_stateSpeeds[0].load(), g_stateSpeeds[1].load(), g_stateSpeeds[2].load() },
 			g_lastState.load() };
 	}
 }

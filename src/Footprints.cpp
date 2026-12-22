@@ -98,6 +98,13 @@ namespace Footprints
 		std::atomic<Ground>                g_ground{ Ground::kUnknown };
 		std::array<std::atomic<double>, 2> g_lastStepTime{};  // seconds, steady clock
 		std::atomic<double>                g_lastLandingTime{ 0.0 };
+		std::atomic<std::uint32_t>         g_npcPlaced{ 0 };
+
+		// NPCs: humanoids only (ActorTypeNPC, Skyrim.esm), within this distance of the player. No spacing rule or
+		// per-actor memory: each step just prints and puffs, which is plenty for the background.
+		constexpr RE::FormID kActorTypeNPC = 0x00013794;
+		constexpr float      kNpcRange = 4096.0f;  // game units (~58 m)
+		RE::BGSKeyword*      g_npcKeyword{ nullptr };
 
 		// Main thread only.
 		std::array<std::optional<RE::NiPoint3>, 2> g_lastPrintPos{};  // last placed print, for the spacing rule
@@ -232,6 +239,28 @@ namespace Footprints
 				std::this_thread::get_id() == g_mainThread ? "" : "  [NOT MAIN THREAD]");
 		}
 
+		// An NPC's step: print and puff, if it's still loaded by the time this main-thread task runs.
+		void HandleNpcStep(const RE::ActorHandle& a_handle, Foot a_foot)
+		{
+			const auto actor = a_handle.get();
+			if (!actor || !actor->GetParentCell() || !actor->Get3D(false) || actor->IsGhost()) {
+				return;
+			}
+			Particles::OnStep(actor.get(), kFootNodeNames[a_foot]);
+			if (PlayAtFoot(actor.get(), a_foot)) {
+				++g_npcPlaced;
+			}
+		}
+
+		bool NpcWanted(RE::Actor* a_actor)
+		{
+			if (!Settings::npcFootprints || !g_npcKeyword || !a_actor->HasKeyword(g_npcKeyword)) {
+				return false;
+			}
+			const auto player = RE::PlayerCharacter::GetSingleton();
+			return player && a_actor->GetPosition().GetSquaredDistance(player->GetPosition()) < kNpcRange * kNpcRange;
+		}
+
 		// Landing from a jump: both feet print (no spacing rule) and, if enabled, a landing puff at each.
 		void HandleLanding()
 		{
@@ -265,12 +294,19 @@ namespace Footprints
 					return RE::BSEventNotifyControl::kContinue;
 				}
 				const auto actor = a_event->actor.get();
-				if (!actor || !actor->IsPlayerRef()) {
+				if (!actor) {
+					return RE::BSEventNotifyControl::kContinue;
+				}
+				const std::string_view tag = a_event->tag.c_str();
+				if (!actor->IsPlayerRef()) {
+					const auto foot = NpcWanted(actor.get()) ? FootFromTag(tag) : std::nullopt;
+					if (foot) {
+						SKSE::GetTaskInterface()->AddUITask([h = a_event->actor, f = *foot] { HandleNpcStep(h, f); });
+					}
 					return RE::BSEventNotifyControl::kContinue;
 				}
 
 				++g_steps;
-				const std::string_view tag = a_event->tag.c_str();
 				const double           now = NowSeconds();
 				if (ContainsNoCase(tag, "JumpDown")) {  // landing from a jump or fall
 					if (now - g_lastLandingTime.load() > 0.3) {
@@ -502,6 +538,10 @@ namespace Footprints
 			logger::error("BGSFootstepManager not found; footprints disabled");
 			return;
 		}
+		g_npcKeyword = RE::TESForm::LookupByID<RE::BGSKeyword>(kActorTypeNPC);
+		if (!g_npcKeyword) {
+			logger::warn("ActorTypeNPC keyword not found; NPC footprints disabled");
+		}
 		manager->AddEventSink(FootstepSink::GetSingleton());
 		logger::info("Listening for footsteps");
 	}
@@ -513,6 +553,6 @@ namespace Footprints
 
 	Stats GetStats()
 	{
-		return { g_steps.load(), g_placed.load(), g_skipped.load(), g_spaced.load(), g_lastMaterial.load(), g_ground.load() };
+		return { g_steps.load(), g_placed.load(), g_skipped.load(), g_spaced.load(), g_lastMaterial.load(), g_ground.load(), g_npcPlaced.load() };
 	}
 }

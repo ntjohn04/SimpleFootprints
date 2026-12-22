@@ -43,6 +43,7 @@ namespace Settings
 		inline constexpr float minSpacing = 30.0f;       // game units between two prints of the same foot
 		inline constexpr bool  verboseLog = false;     // log every step (INI only, for troubleshooting)
 		inline constexpr bool  landingPuff = true;
+		inline constexpr bool  npcFootprints = true;  // prints and puffs for nearby humanoid NPCs
 	}
 
 	inline std::atomic<bool>  enabled{ Defaults::enabled };
@@ -57,6 +58,7 @@ namespace Settings
 	inline constexpr const char* kPuffSurfaceLabels[kPuffSurfaceCount]{ "Snow", "Ash" };
 	inline std::array<std::atomic<bool>, kPuffSurfaceCount> puffOn{};
 	inline std::atomic<bool>                                landingPuff{ Defaults::landingPuff };
+	inline std::atomic<bool>                                npcFootprints{ Defaults::npcFootprints };
 
 	inline constexpr float kMinSize = 4.0f;
 	inline constexpr float kMaxSize = 64.0f;

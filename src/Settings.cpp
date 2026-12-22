@@ -72,6 +72,8 @@ namespace Settings
 					minSpacing = std::clamp(std::stof(value), 0.0f, kMaxSpacing);
 				} else if (key == "bVerboseLog") {
 					verboseLog = ParseBool(value);
+				} else if (key == "bNPCFootprints") {
+					npcFootprints = ParseBool(value);
 				} else if (key == "bLandingPuff") {
 					landingPuff = ParseBool(value);
 				} else if (const auto puff = PuffKey(key)) {
@@ -129,7 +131,10 @@ namespace Settings
 			out << "bPuff" << kPuffSurfaceLabels[i] << " = " << (puffOn[i] ? 1 : 0) << "\n";
 		}
 		out << "; A bigger puff when landing from a jump.\n"
-			<< "bLandingPuff = " << (landingPuff ? 1 : 0) << "\n";
+			<< "bLandingPuff = " << (landingPuff ? 1 : 0) << "\n"
+			<< "\n[NPCs]\n"
+			<< "; Footprints and puffs for nearby humanoid NPCs (same surfaces and puff toggles as yours).\n"
+			<< "bNPCFootprints = " << (npcFootprints ? 1 : 0) << "\n";
 	}
 
 	void ResetToDefaults()
@@ -143,6 +148,7 @@ namespace Settings
 			surfaceOn[i] = kSurfaceInfo[i].defaultOn;
 		}
 		landingPuff = Defaults::landingPuff;
+		npcFootprints = Defaults::npcFootprints;
 		for (auto& on : puffOn) {
 			on = true;
 		}

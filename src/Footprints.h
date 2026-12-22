@@ -31,6 +31,7 @@ namespace Footprints
 		std::uint32_t   spaced;        // steps skipped by the spacing rule
 		RE::MATERIAL_ID lastMaterial;  // landscape material under the last step (exteriors)
 		Ground          ground;        // what the last step stood on
+		std::uint32_t   npcPlaced;     // NPC footprints placed
 	};
 	Stats GetStats();
 }
