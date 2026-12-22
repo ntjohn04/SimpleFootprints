@@ -48,29 +48,38 @@ lighting, fading and the decal budget like it does for any other decal.
 
 ## Building
 
-Requirements: Visual Studio 2022 or later with the C++ workload (includes CMake, Ninja and vcpkg), Python 3.11+.
+Requirements: Visual Studio 2022 or later with the C++ workload (includes CMake, Ninja and vcpkg).
 
 ```powershell
 git clone --recurse-submodules <this repo>
-python -m venv .venv
-.venv\Scripts\pip install -r tools\requirements.txt
-
-# Puff meshes are derived from the vanilla ImpactArrowWood.nif, so they're generated from your own game files
-# (read-only) instead of being kept in git:
-.venv\Scripts\python tools\make_puff.py "C:\...\Skyrim Special Edition\Data"
-
 .\build.ps1          # builds the DLL and packages dist\SimpleFootprints-<version>.zip, ready for a mod manager
 ```
 
-Everything the build downloads (vcpkg packages and caches) stays inside the repository folder.
+Everything the build downloads (vcpkg packages and caches) stays inside the repository folder. All shipped assets
+are in `data/`, so Python is only needed to change them:
+
+```powershell
+python -m venv .venv
+.venv\Scripts\pip install -r tools\requirements.txt
+.venv\Scripts\python tools\make_footprints.py        # after editing textures_src\footprint_*_depth.png
+.venv\Scripts\python tools\make_creature_prints.py   # after editing textures_src\creature_*_depth.png
+.venv\Scripts\python tools\make_puff.py "C:\...\Skyrim Special Edition\Data"   # after changing the puff settings in it
+```
+
+`make_puff.py` rebuilds the puff meshes from the vanilla `ImpactArrowWood.nif`, read from your game's archives.
 
 ### Layout
 
 | Path | Contents |
 |---|---|
 | `src/` | The plugin (CommonLibSSE-NG). `Footprints` places prints, `Particles` plays puffs, `Creatures` holds the per-skeleton profiles, `Settings` / `UI` the INI and menu page |
-| `data/` | Files shipped in the mod: textures, default INI |
+| `data/` | Files shipped in the mod: textures, puff meshes, default INI |
 | `textures_src/` | Depth maps the textures are made from (white = pressed deepest, heel at the top) |
 | `tools/make_footprints.py`, `tools/make_creature_prints.py` | Depth maps → diffuse and normal DDS (BC3), plus preview sheets |
 | `tools/make_puff.py` | Builds the puff meshes and `src/PuffData.h` from the vanilla mesh (uses `bsa_extract.py`, `nif_info.py`) |
 | `extern/` | CommonLibSSE-NG (submodule) and the SKSE Menu Framework header |
+
+## License
+
+MIT, see [LICENSE](LICENSE). The puff meshes are edited copies of a vanilla Skyrim mesh (Bethesda's asset, used as
+usual for Skyrim mods). CommonLibSSE-NG and the SKSE Menu Framework header keep their own licenses.
