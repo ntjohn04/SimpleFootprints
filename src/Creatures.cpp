@@ -1,6 +1,5 @@
 #include "Creatures.h"
 
-#include <mutex>
 #include <unordered_map>
 
 namespace Creatures
@@ -36,15 +35,34 @@ namespace Creatures
 			{ "\\hagraven\\", kBirdClaw, 0.8f, { "NPC L Foot [Lft ]", "NPC R Foot [Lft ]" }, kLeftRight, kSmall, false },
 		};
 
-		// Races that share a skeleton with a different-sized animal, told apart by editor ID.
+		// Vanilla races that need something other than their skeleton's profile, by plugin and form ID. A plugin that
+		// isn't installed is simply skipped.
+		struct RaceID
+		{
+			RE::FormID       id;
+			std::string_view plugin;
+		};
+
+		// Share a skeleton with a different-sized animal.
 		constexpr Profile kFox{ "\\canine\\", kPaw, 0.4f, { "Canine_LFrontLegToe", "Canine_RFrontLegToe" }, kFront, kNone, true };
 		constexpr Profile kElk{ "\\deer\\", kClovenHoof, 1.0f, { "ElkLFrontHoof", "ElkRFrontHoof" }, kFront, kFull, true };
-		struct Override
-		{
-			const char*    editorID;  // lowercase fragment of the race's editor ID
-			const Profile* profile;
+		constexpr std::pair<RaceID, const Profile*> kRaceProfiles[]{
+			{ { 0x109C7C, "Skyrim.esm"sv }, &kFox },  // FoxRace
+			{ { 0x0131ED, "Skyrim.esm"sv }, &kElk },  // ElkRace
 		};
-		constexpr Override kOverrides[]{ { "fox", &kFox }, { "elk", &kElk } };
+
+		// Skeleton enemies on the draugr skeleton: no (fleshy) prints for bare bones.
+		constexpr RaceID kNoPrints[]{
+			{ 0x0EB872, "Skyrim.esm"sv },      // SkeletonNecroRace
+			{ 0x0B9FD7, "Skyrim.esm"sv },      // RigidSkeletonRace
+			{ 0x0023E2, "Dawnguard.esm"sv },   // SkeletonArmorRace
+			{ 0x00894D, "Dawnguard.esm"sv },   // DLC1SoulCairnSkeletonArmorRace
+			{ 0x007AF3, "Dawnguard.esm"sv },   // DLC1SoulCairnKeeperRace
+			{ 0x006AFA, "Dawnguard.esm"sv },   // DLC1SoulCairnSkeletonNecroRace
+			{ 0x03CECB, "Dragonborn.esm"sv },  // DLC2RigidSkeletonRace
+		};
+
+		constexpr RaceID kActorTypeNPC{ 0x013794, "Skyrim.esm"sv };  // keyword
 
 		std::string Lower(std::string_view a_text)
 		{
@@ -53,59 +71,70 @@ namespace Creatures
 			return out;
 		}
 
-		const Profile* Lookup(RE::TESRace* a_race, RE::SEX a_sex)
+		// The profile for a skeleton path (first match), or nullptr.
+		const Profile* BySkeleton(const RE::TESModel& a_skeleton)
 		{
-			const auto& model = a_race->skeletonModels[a_sex == RE::SEX::kFemale ? 1 : 0];
-			const auto  path = Lower(model.GetModel() ? model.GetModel() : "");
-			const Profile* found = nullptr;
+			const auto path = Lower(a_skeleton.GetModel() ? a_skeleton.GetModel() : "");
 			for (const auto& profile : kProfiles) {
 				if (path.find(profile.skeleton) != std::string::npos) {
-					found = &profile;
-					break;
+					return &profile;
 				}
 			}
-			// The race's own stored editor ID, not the virtual GetFormEditorID(): other plugins hook that, and this runs
-			// on an animation thread.
-			const std::string_view rawEditorID = a_race->formEditorID.empty() ? ""sv : std::string_view(a_race->formEditorID.c_str());
-			const auto             editorID = Lower(rawEditorID);
-			if (editorID.find("skeleton") != std::string::npos || editorID.find("soulcairnkeeper") != std::string::npos) {
-				found = nullptr;  // skeleton enemies share the draugr skeleton: no fleshy prints for bare bones
-			}
-			if (found) {
-				for (const auto& over : kOverrides) {
-					if (std::string_view(over.profile->skeleton) == found->skeleton && editorID.find(over.editorID) != std::string::npos) {
-						found = over.profile;
-					}
-				}
-			}
-			static const auto npcKeyword = RE::TESForm::LookupByID<RE::BGSKeyword>(0x00013794);  // ActorTypeNPC
-			if (!found && npcKeyword && a_race->HasKeyword(npcKeyword)) {
-				found = &kHuman;  // a humanoid race on its own skeleton: assume human bone names (skipped if missing)
-			}
-			logger::info("Race {:08X} '{}' ({}): {}", a_race->GetFormID(), rawEditorID, path,
-				found ? found->skeleton : "no prints");
-			return found;
+			return nullptr;
 		}
 
-		std::mutex                                                   g_lock;
-		std::unordered_map<std::uint64_t, const Profile*>           g_cache;  // (race form ID, sex) -> profile
+		// Built once at kDataLoaded, read-only afterwards (footstep events read it from animation threads).
+		std::unordered_map<const RE::TESRace*, std::array<const Profile*, 2>> g_races;  // [male, female]
+	}
+
+	void Install()
+	{
+		const auto dh = RE::TESDataHandler::GetSingleton();
+		if (!dh) {
+			return;
+		}
+		const auto npcKeyword = dh->LookupForm<RE::BGSKeyword>(kActorTypeNPC.id, kActorTypeNPC.plugin);
+		for (const auto race : dh->GetFormArray<RE::TESRace>()) {
+			if (!race) {
+				continue;
+			}
+			std::array<const Profile*, 2> profiles{};
+			for (std::size_t sex = 0; sex < 2; ++sex) {
+				profiles[sex] = BySkeleton(race->skeletonModels[sex]);
+				if (!profiles[sex] && npcKeyword && race->HasKeyword(npcKeyword)) {
+					profiles[sex] = &kHuman;  // a humanoid race on its own skeleton: human bone names (skipped if missing)
+				}
+			}
+			if (profiles[0] || profiles[1]) {
+				g_races.emplace(race, profiles);
+			}
+		}
+		for (const auto& [id, profile] : kRaceProfiles) {
+			if (const auto race = dh->LookupForm<RE::TESRace>(id.id, id.plugin)) {
+				g_races.insert_or_assign(race, std::array{ profile, profile });
+			}
+		}
+		for (const auto& id : kNoPrints) {
+			if (const auto race = dh->LookupForm<RE::TESRace>(id.id, id.plugin)) {
+				g_races.erase(race);
+			}
+		}
+		logger::info("Creature prints: {} races", g_races.size());
+		for (const auto& [race, profiles] : g_races) {
+			const auto profile = profiles[0] ? profiles[0] : profiles[1];
+			logger::debug("  {:08X} {} -> {}", race->GetFormID(), race->GetFormEditorID(), profile->skeleton);
+		}
 	}
 
 	const Profile* Find(RE::Actor* a_actor)
 	{
 		const auto race = a_actor->GetRace();
-		const auto base = a_actor->GetActorBase();
-		if (!race) {
+		const auto it = race ? g_races.find(race) : g_races.end();
+		if (it == g_races.end()) {
 			return nullptr;
 		}
-		const auto sex = base ? base->GetSex() : RE::SEX::kMale;
-		const auto key = (static_cast<std::uint64_t>(race->GetFormID()) << 1) | (sex == RE::SEX::kFemale ? 1 : 0);
-		std::scoped_lock lock(g_lock);
-		const auto [it, added] = g_cache.try_emplace(key, nullptr);
-		if (added) {
-			it->second = Lookup(race, sex);
-		}
-		return it->second;
+		const auto base = a_actor->GetActorBase();
+		return it->second[base && base->GetSex() == RE::SEX::kFemale ? 1 : 0];
 	}
 
 	float SizeOf(RE::Actor* a_actor, const Profile& a_profile)
@@ -118,10 +147,5 @@ namespace Creatures
 		}
 		const float scale = a_actor->GetScale();
 		return a_profile.size * height * (scale > 0.05f ? scale : 1.0f);
-	}
-
-	const Profile& Humanoid()
-	{
-		return kHuman;
 	}
 }

@@ -1,3 +1,4 @@
+#include "Creatures.h"
 #include "Footprints.h"
 #include "Particles.h"
 #include "Settings.h"
@@ -18,6 +19,7 @@ SKSEPluginLoad(const SKSE::LoadInterface* a_skse)
 			UI::Register();
 			break;
 		case SKSE::MessagingInterface::kDataLoaded:
+			Creatures::Install();  // before Footprints starts listening for footsteps
 			Footprints::Install();
 			Particles::Install();
 			break;

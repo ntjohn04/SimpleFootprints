@@ -43,12 +43,12 @@ namespace Creatures
 		bool        flagSpeed; // puff state from the actor's walk/run/sprint flags (creatures), else as humans
 	};
 
-	// The actor's profile, or nullptr. Thread-safe (cached per race).
+	// kDataLoaded (main thread): works out every race's profile once.
+	void Install();
+
+	// The actor's profile, or nullptr. Read-only lookup, safe from any thread after Install().
 	const Profile* Find(RE::Actor* a_actor);
 
 	// Print size multiplier for this actor (profile size x race height x scale). Main thread.
 	float SizeOf(RE::Actor* a_actor, const Profile& a_profile);
-
-	// The profile humans and humanoid NPC races use (also the fallback for ActorTypeNPC races on other skeletons).
-	const Profile& Humanoid();
 }
