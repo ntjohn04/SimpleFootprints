@@ -5,7 +5,9 @@
 
 #include <cstring>
 #include <deque>
+#include <chrono>
 #include <filesystem>
+#include <mutex>
 #include <fstream>
 #include <numbers>
 #include <random>
@@ -36,8 +38,25 @@ namespace Particles
 		std::vector<char>                                    g_raw;
 		bool                                                 g_rawLoaded = false;
 		int                                                  g_generation = 0;
-		std::vector<RE::NiPointer<RE::BSTempEffectParticle>> g_live;
-		std::string                                          g_lastCheck = "no puff yet";
+		using Clock = std::chrono::steady_clock;
+		struct Live
+		{
+			RE::NiPointer<RE::BSTempEffectParticle> effect;
+			Clock::time_point                       expires;  // own clock: the cap must not depend on the engine ageing it
+			std::string                             label;
+			bool                                    checked{ false };
+		};
+		std::vector<Live> g_live;  // main thread only
+		std::atomic<int>  g_alive{ 0 };
+		std::mutex        g_lastCheckLock;
+		std::string       g_lastCheck = "no puff yet";
+
+		void SetLastCheck(std::string a_text)
+		{
+			logger::debug("  puff check: {}", a_text);
+			std::scoped_lock lock(g_lastCheckLock);
+			g_lastCheck = std::move(a_text);
+		}
 		std::mt19937                                         g_rng{ std::random_device{}() };
 
 		float Rad(float a_degrees) { return a_degrees * std::numbers::pi_v<float> / 180.0f; }
@@ -145,32 +164,27 @@ namespace Particles
 			return pos;
 		}
 
+		// Main thread. Reports whether each puff got its model, then drops expired puffs.
 		int PruneAndCountAlive()
 		{
-			std::erase_if(g_live, [](const RE::NiPointer<RE::BSTempEffectParticle>& e) { return !e || e->age >= e->lifetime; });
-			return static_cast<int>(g_live.size());
-		}
-
-		// Whether recent puffs got their model, checked on the main thread at each spawn.
-		std::vector<std::pair<RE::NiPointer<RE::BSTempEffectParticle>, std::string>> g_pending;
-
-		void CheckClones()
-		{
-			std::erase_if(g_pending, [](const auto& a_pending) {
-				const auto& [effect, label] = a_pending;
-				if (!effect) {
-					return true;
+			const auto now = Clock::now();
+			std::erase_if(g_live, [&](Live& a_live) {
+				const auto& effect = a_live.effect;
+				if (!a_live.checked && effect && effect->particleObject) {
+					a_live.checked = true;
+					SetLastCheck(std::format("{}: shown (engine age {:.2f}s)", a_live.label, effect->age));
 				}
-				if (effect->particleObject) {
-					g_lastCheck = std::format("{}: shown", label);
-				} else if (effect->age < effect->lifetime) {
-					return false;  // still loading: look again next time
-				} else {
-					g_lastCheck = std::format("{}: model never appeared", label);
+				if (now < a_live.expires) {
+					return false;
 				}
-				logger::debug("  puff check: {}", g_lastCheck);
+				if (!a_live.checked) {
+					SetLastCheck(std::format("{}: model never appeared (engine age {:.2f}s, initialized {})", a_live.label,
+						effect ? effect->age : -1.0f, effect && effect->initialized));
+				}
 				return true;
 			});
+			g_alive = static_cast<int>(g_live.size());
+			return g_alive;
 		}
 
 		void Spawn(RE::Actor* a_actor, const RE::NiPoint3& a_foot, Surface a_surface, const char* a_reason)
@@ -179,7 +193,6 @@ namespace Particles
 			if (!cell) {
 				return;
 			}
-			CheckClones();
 			if (PruneAndCountAlive() >= kMaxAlive) {
 				logger::debug("  puff skipped: {} already alive", kMaxAlive);
 				return;
@@ -190,18 +203,19 @@ namespace Particles
 			}
 			const auto& profile = g_profiles[static_cast<std::size_t>(a_surface)];
 
-			// The emitter sprays around its local +X. With Z rotation r, local +X points along (cos r, -sin r); behind an
-			// actor with heading h is (-sin h, -cos h), which is r = h + 90 deg. aimOffset corrects this in game.
+			// The emitter sprays around its local +X. With Z rotation r (as for a placed reference), local +X points along
+			// (cos r, -sin r); behind an actor with heading h is (-sin h, -cos h), which is r = h + 90 deg.
+			// aimOffset corrects this in game. (The engine's angle-taking spawn overload never runs its effects.)
 			std::uniform_real_distribution<float> jitter(-profile.yawJitter, profile.yawJitter);
-			const RE::NiPoint3 rotation{ 0.0f, 0.0f, a_actor->GetAngleZ() + Rad(90.0f + aimOffset + jitter(g_rng)) };
-			const float        lifetime = profile.life + profile.lifeVariation + 0.5f;
-			const auto         effect = RE::BSTempEffectParticle::Spawn(cell, lifetime, path->c_str(), rotation, GroundBelow(a_actor, a_foot), 1.0f, 0, nullptr);
-			const auto         label = std::format("{} {}", SurfaceName(a_surface), a_reason);
+			RE::NiMatrix3 rotation;
+			rotation.EulerAnglesToAxesZXY(0.0f, 0.0f, a_actor->GetAngleZ() + Rad(90.0f + aimOffset + jitter(g_rng)));
+			const float lifetime = profile.life + profile.lifeVariation + 0.5f;
+			const auto  effect = cell->PlaceParticleEffect(lifetime, path->c_str(), rotation, GroundBelow(a_actor, a_foot), 1.0f, 0, nullptr);
+			const auto  label = std::format("{} {}", SurfaceName(a_surface), a_reason);
 			if (effect) {
-				g_live.emplace_back(effect);
-				if (g_pending.size() < 16) {
-					g_pending.emplace_back(RE::NiPointer<RE::BSTempEffectParticle>(effect), label);
-				}
+				const auto ms = std::chrono::milliseconds(static_cast<int>((lifetime + 0.5f) * 1000.0f));
+				g_live.push_back({ RE::NiPointer<RE::BSTempEffectParticle>(effect), Clock::now() + ms, label });
+				g_alive = static_cast<int>(g_live.size());
 			}
 			logger::debug("  puff {} '{}' -> {}, {} alive", label, *path, effect ? "spawned" : "FAILED", g_live.size());
 		}
@@ -361,6 +375,7 @@ namespace Particles
 
 	Stats GetStats()
 	{
-		return { PruneAndCountAlive(), g_lastCheck };
+		std::scoped_lock lock(g_lastCheckLock);
+		return { g_alive.load(), g_lastCheck };
 	}
 }
