@@ -1,5 +1,7 @@
 #include "Footprints.h"
 
+#include "Particles.h"
+
 #include <chrono>
 #include <cstring>
 #include <thread>
@@ -210,6 +212,7 @@ namespace Footprints
 
 			if (!a_test) {
 				RecordStride(a_foot, pos);
+				Particles::OnStep(player, pos, land);  // particle lab (debug)
 				if (const auto& lastPrint = g_lastPrintPos[a_foot]) {
 					const float d = HorizontalDistance(*lastPrint, pos);
 					if (d < Settings::minSpacing) {
@@ -508,6 +511,7 @@ namespace Footprints
 		if (!CreateTextureSets() || !CreateImpacts()) {
 			return;
 		}
+		Particles::Discover();
 		const auto manager = RE::BGSFootstepManager::GetSingleton();
 		if (!manager) {
 			logger::error("BGSFootstepManager not found; footprints disabled");

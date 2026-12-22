@@ -3,6 +3,7 @@
 #include "UI.h"
 
 #include "Footprints.h"
+#include "Particles.h"
 #include "Settings.h"
 
 #ifndef NOMINMAX
@@ -87,6 +88,48 @@ namespace UI
 			const auto material = RE::MaterialIDToString(stats.lastMaterial);
 			ImGui::TextDisabled("Landscape under player: %.*s (%s)", static_cast<int>(material.size()), material.data(),
 				Footprints::Classify(stats.lastMaterial) ? "soft" : "hard / none");
+
+			ImGui::SeparatorText("Particle lab (temporary)");
+			{
+				static bool matchGround = true;
+				ImGui::Checkbox("Only candidates for current ground", &matchGround);
+				const auto& candidates = Particles::Candidates();
+				const int   current = Particles::selected;
+				const char* preview = current >= 0 && current < static_cast<int>(candidates.size()) ? candidates[current].label.c_str() : "(none)";
+				ImGui::SetNextItemWidth(-1.0f);
+				if (ImGui::BeginCombo("##particle", preview)) {
+					for (int i = 0; i < static_cast<int>(candidates.size()); ++i) {
+						const auto& c = candidates[i];
+						if (matchGround && std::ranges::find(c.materials, stats.lastMaterial) == c.materials.end()) {
+							continue;
+						}
+						if (ImGui::Selectable(c.label.c_str(), i == current)) {
+							Particles::selected = i;
+						}
+					}
+					ImGui::EndCombo();
+				}
+				ImGui::TextDisabled("%zu candidates found (see log for the full list)", candidates.size());
+
+				float scale = Particles::scale;
+				if (ImGui::SliderFloat("Scale", &scale, 0.05f, 2.0f, "%.2f")) {
+					Particles::scale = scale;
+				}
+				float lifetime = Particles::lifetime;
+				if (ImGui::SliderFloat("Lifetime", &lifetime, 0.2f, 6.0f, "%.1f s")) {
+					Particles::lifetime = lifetime;
+				}
+				if (ImGui::Button("Play under my foot")) {
+					Particles::PlaySelectedUnderPlayer();
+				}
+				ImGui::SetItemTooltip("Plays when the menu closes.");
+				ImGui::SameLine();
+				bool every = Particles::everyStep;
+				if (ImGui::Checkbox("Play on every step", &every)) {
+					Particles::everyStep = every;
+				}
+				ImGui::SetItemTooltip("Walk around with the selected particle (any ground).");
+			}
 
 			ImGui::Separator();
 			if (ImGui::Button("Restore defaults")) {
