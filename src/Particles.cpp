@@ -26,10 +26,13 @@ namespace Particles
 		// Loading a puff model ourselves (BSModelDB::Demand) stops the engine spawning it, so loaded models are never
 		// touched. Instead each profile is written into its own copy of puff_raw.nif under a new name (the engine
 		// caches models by name, so a new name always loads fresh) and the engine spawns that copy.
+		// The engine runs only one puff per model file at a time (a second spawn of a file whose puff is still
+		// alive never initializes), so every profile is written as kMaxAlive identical copies used in turn.
 		struct LabModel
 		{
-			std::optional<Profile> writtenFrom;  // the profile the current file was written from
-			const std::string*     path{ nullptr };
+			std::optional<Profile>                       writtenFrom;  // the profile the current files were written from
+			std::array<const std::string*, kMaxAlive>    paths{};
+			std::size_t                                  next{ 0 };
 		};
 
 		std::array<Profile, Settings::kSurfaceCount>         g_profiles{};
@@ -122,32 +125,37 @@ namespace Particles
 			return bytes;
 		}
 
-		// The model for a_surface's current profile, written first if the profile changed.
+		// The next model copy for a_surface's current profile, written first if the profile changed.
 		const std::string* ModelFor(Surface a_surface)
 		{
 			auto&       model = g_models[static_cast<std::size_t>(a_surface)];
 			const auto& profile = g_profiles[static_cast<std::size_t>(a_surface)];
-			if (model.path && model.writtenFrom == profile) {
-				return model.path;
+			if (!model.paths[0] || model.writtenFrom != profile) {
+				if (!LoadRaw()) {
+					return nullptr;
+				}
+				std::error_code ec;
+				std::filesystem::create_directories(kLabFolder, ec);
+				const auto bytes = Patched(profile);
+				const int  generation = g_generation++;
+				for (std::size_t copy = 0; copy < model.paths.size(); ++copy) {
+					const auto    name = std::format("puff_{}_{}_{}.nif", SurfaceName(a_surface), generation, copy);
+					std::ofstream out(std::filesystem::path(kLabFolder) / name, std::ios::binary | std::ios::trunc);
+					out.write(bytes.data(), static_cast<std::streamsize>(bytes.size()));
+					if (!out) {
+						logger::error("Could not write puff model {}/{}", kLabFolder, name);
+						model.paths[0] = nullptr;
+						return nullptr;
+					}
+					model.paths[copy] = &g_paths.emplace_back("SimpleFootprints\\lab\\" + name);
+				}
+				model.writtenFrom = profile;
+				model.next = 0;
+				logger::debug("  wrote {} puff models for {} (generation {})", model.paths.size(), SurfaceName(a_surface), generation);
 			}
-			if (!LoadRaw()) {
-				return nullptr;
-			}
-			const auto name = std::format("puff_{}_{}.nif", SurfaceName(a_surface), g_generation++);
-			std::error_code ec;
-			std::filesystem::create_directories(kLabFolder, ec);
-			const auto bytes = Patched(profile);
-			std::ofstream out(std::filesystem::path(kLabFolder) / name, std::ios::binary | std::ios::trunc);
-			out.write(bytes.data(), static_cast<std::streamsize>(bytes.size()));
-			if (!out) {
-				logger::error("Could not write puff model {}/{}", kLabFolder, name);
-				return nullptr;
-			}
-			out.close();
-			model.writtenFrom = profile;
-			model.path = &g_paths.emplace_back("SimpleFootprints\\lab\\" + name);
-			logger::debug("  wrote puff model {}", *model.path);
-			return model.path;
+			const auto path = model.paths[model.next];
+			model.next = (model.next + 1) % model.paths.size();
+			return path;
 		}
 
 		RE::NiPoint3 GroundBelow(RE::Actor* a_actor, const RE::NiPoint3& a_foot)
@@ -375,6 +383,14 @@ namespace Particles
 
 	Stats GetStats()
 	{
+		// Called by the menu (render thread): ask the main thread to drop expired puffs (one request in flight at a time).
+		static std::atomic<bool> queued{ false };
+		if (!queued.exchange(true)) {
+			SKSE::GetTaskInterface()->AddUITask([] {
+				PruneAndCountAlive();
+				queued = false;
+			});
+		}
 		std::scoped_lock lock(g_lastCheckLock);
 		return { g_alive.load(), g_lastCheck };
 	}
